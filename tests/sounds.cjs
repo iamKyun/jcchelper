@@ -77,7 +77,78 @@ async function finishWrite(ok){
   write.resolve(ok);
   await new Promise(setImmediate); // Include the WebView handler's continuation.
 }
+function testPinnedLayout(){
+  // A fresh WebView restores the saved layout once. Later sound/catalog
+  // updates can reach the native HUD before its drag receipt reaches us.
+  const file=fs.readFileSync(require.resolve('../ui/settings.js'),'utf8');
+  const saved=new Map([['coachPosition','{"x":700,"y":2300}'],['coachDetailed','yes'],['hudEnabled','no']]);
+  let failWrites=false;
+  function startup(){
+    const controls=new Map(),sent=[];
+    const $=id=>{
+      if(!controls.has(id))controls.set(id,{dataset:{},options:[],addEventListener:noop,
+        getAttribute:noop,setAttribute:noop,defaultValue:'100',value:'100',get valueAsNumber(){return +this.value;}});
+      return controls.get(id);
+    };
+    const settings=vm.runInNewContext(file+'\nSettings',{
+      $, $$:()=>[],native:true,live:false,interval:0,toast:noop,document:{documentElement:{dataset:{}}},
+      Timeline:{pinHint:noop},Motion:{init:noop},Coach:{markState:noop},
+      Sounds:{init:noop,voiceState:enabled=>$('#speakTips').disabled=!enabled},
+      localStorage:{getItem:key=>saved.get(key)??null,setItem(key,value){
+        if(failWrites)throw Error('Storage unavailable');
+        saved.set(key,value);
+      }},
+      send(type,data){assert.equal(type,'overlay');sent.push(structuredClone(data));}
+    });
+    settings.init();
+    return {settings,$,sent};
+  }
+  const {settings,$,sent}=startup();
+  settings.syncOverlay();
+  assert.deepEqual(sent.shift(),{enabled:false,fast:true,cueSounds:false,speakTips:false,windowScale:100,
+    position:{x:700,y:2300},detailed:true});
+  function change(id,checked){$(id).checked=checked;$(id).onchange();}
+  change('#hudEnabled',true);
+  // No drag acknowledgement yet, so the stored position is stale.
+  settings.syncOverlay();
+  change('#cueSounds',true);
+  change('#speakTips',true);
+  assert.equal(sent.at(-1).speakTips,true);
+  assert.equal(sent.at(-1).cueSounds,true);
+  settings.coachPosition({x:65535,y:0});
+  settings.coachDetailed(false);
+  $('#coachScale').value='150';$('#coachScale').onchange();
+  assert.equal(sent.at(-1).windowScale,150);
+  $('#resetCoachScale').onclick();
+  assert.equal(sent.at(-1).windowScale,100);
+  change('#hudEnabled',false);change('#hudEnabled',true);
+  assert.equal(sent.at(-1).enabled,true);
+  failWrites=true;
+  settings.coachPosition({x:100,y:200});
+  settings.coachDetailed(true);
+  settings.syncOverlay();
+  failWrites=false;
+  assert.equal(saved.get('coachPosition'),'{"x":65535,"y":0}');
+  assert.equal(saved.get('coachDetailed'),'no');
+  for(const msg of sent)assert.ok(!('position' in msg)&&!('detailed' in msg));
+  const restart=startup();
+  restart.settings.syncOverlay();
+  assert.deepEqual(restart.sent[0].position,{x:65535,y:0});
+  assert.equal(restart.sent[0].detailed,false);
+  restart.settings.coachPosition(null); // Native right-click reset.
+  assert.equal(saved.get('coachPosition'),'null');
+  const reset=startup();
+  reset.settings.syncOverlay();
+  assert.equal(reset.sent[0].position,null);
+  // A native update received during initialization also takes precedence.
+  const early=startup();
+  early.settings.coachPosition({x:100,y:200});
+  early.settings.syncOverlay();
+  assert.ok(!('position' in early.sent[0])&&early.sent[0].detailed===false);
+  console.log('PASS • AI 置顶恢复、快速拖动回执、右键复位，语音和缩放保留当前布局');
+}
 async function test(){
+  testPinnedLayout();
   const toggle=element('uiSounds'),cue=element('cueSounds'),voice=element('speakTips');
   const role=element('corgiVoice'),audition=element('voicePreview'),sampleLabel=element('voiceSample');
   const effects=['tap','switch','main','star','lock','release','nap','wake'];

@@ -577,6 +577,9 @@ const AppUpdates=(()=>{
 
 const Settings=(()=>{
   let goal='balance';
+  // Native owns the live layout. An acknowledgement can be late or storage
+  // can be unavailable, so only restore saved values at initial connection.
+  let restorePosition=true,restoreDetail=true;
   const visible=()=>!$('#settingsPage').hidden;
   function read(key){
     try{return localStorage.getItem(key);}catch{return null;}
@@ -601,11 +604,24 @@ const Settings=(()=>{
   }
   function syncOverlay(){
     const enabled=showOverlayState();
-    let position=null;
-    try{position=JSON.parse(read('coachPosition'));}catch{}
-    if(native)send('overlay',{enabled,fast:$('#rapidShop').checked,detailed:read('coachDetailed')==='yes',
+    if(!native)return;
+    const options={enabled,fast:$('#rapidShop').checked,
       cueSounds:enabled&&$('#cueSounds').checked,speakTips:!$('#speakTips').disabled&&$('#speakTips').checked,
-      windowScale:$('#coachScale').valueAsNumber,position});
+      windowScale:$('#coachScale').valueAsNumber};
+    if(restorePosition){
+      try{options.position=JSON.parse(read('coachPosition'));}catch{}
+    }
+    if(restoreDetail)options.detailed=read('coachDetailed')==='yes';
+    send('overlay',options);
+    restorePosition=restoreDetail=false;
+  }
+  function coachPosition(point){
+    restorePosition=false;
+    save('coachPosition',JSON.stringify(point));
+  }
+  function coachDetailed(detailed){
+    restoreDetail=false;
+    save('coachDetailed',detailed?'yes':'no');
   }
   function initCoachScale(){
     const slider=$('#coachScale'),percent=$('#coachPercent');
@@ -828,7 +844,6 @@ const Settings=(()=>{
     LiveDesk.sync();
     Motion.enter($('#content'),0,-5);
   }
-  return {init,read,save,syncOverlay,coachDetailed:detailed=>save('coachDetailed',detailed?'yes':'no'),
-    coachPosition:point=>save('coachPosition',JSON.stringify(point)),
+  return {init,read,save,syncOverlay,coachDetailed,coachPosition,
     open,close,visible,refreshData,vision,resetConfirmation,get goal(){return goal;}};
 })();

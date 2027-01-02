@@ -374,25 +374,26 @@ impl Hub {
                 {
                     break;
                 }
-                let mut input = None;
-                unsafe {
-                    let mut m = MSG::default();
-                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                        if let Some(action) = hud.button.handle(&m) {
-                            input = Some(action);
-                        }
+                let input = unsafe {
+                    let messages = std::iter::from_fn(|| {
+                        let mut m = MSG::default();
+                        PeekMessageW(&mut m, None, 0, 0, PM_REMOVE)
+                            .as_bool()
+                            .then_some(m)
+                    });
+                    hud.button.drain(messages, |button, m| {
                         if m.message == WM_LBUTTONDOWN
-                            && hud.button.pressed()
+                            && button.pressed()
                             && hud
                                 .last
                                 .as_ref()
                                 .is_some_and(|(v, _, _)| Windows::screen_origin(v).is_ok())
                         {
-                            hud.button.begin_follow();
+                            button.begin_follow();
                         }
-                        let _ = DispatchMessageW(&m);
-                    }
-                }
+                        let _ = DispatchMessageW(m);
+                    })
+                };
                 let mut cursor = POINT::default();
                 let cursor = (hud.visible() && unsafe { GetCursorPos(&mut cursor) }.is_ok())
                     .then_some(cursor);
@@ -400,38 +401,8 @@ impl Hub {
                 let serial = s.serial;
                 let publication = s.publication;
                 let now = Instant::now();
-                let active = s.pin_live(now) || s.enabled && s.until.is_some_and(|u| u > now);
                 let (detailed, position) = (s.view.detailed, s.view.position);
-                let mut preview = None;
-                if hud.button.pressed() || input.is_some() {
-                    let v = &s.view;
-                    if let Some((_, x, y)) = hud.last.as_ref().filter(|(prev, x, y)| {
-                        active
-                            && prev.same_surface(v)
-                            && Windows::screen_origin(v).is_ok_and(|pt| (pt.x, pt.y) == (*x, *y))
-                    }) {
-                        // Never replay a queued drag preview after a cancelled
-                        // press or a failed cursor read.
-                        let action = if hud.button.pressed() {
-                            hud.button.follow(cursor)
-                        } else {
-                            input.filter(|action| {
-                                !matches!(
-                                    action,
-                                    control::Action::Drag {
-                                        released: false,
-                                        ..
-                                    }
-                                )
-                            })
-                        };
-                        if let Some(action) = action {
-                            preview = s.view.interact(action, *x, *y);
-                        }
-                    } else {
-                        hud.button.cancel();
-                    }
-                }
+                let preview = hud.apply_input(&mut s, now, input, cursor, Windows::screen_origin);
                 let (mut view, advice) = match s.caption(now) {
                     Some((v, live)) => (Some(v), live),
                     None => (None, false),
@@ -1950,6 +1921,32 @@ struct Windows {
     last: Option<(View, i32, i32)>,
 }
 impl Windows {
+    fn apply_input(
+        &mut self,
+        state: &mut State,
+        now: Instant,
+        input: Option<control::Action>,
+        cursor: Option<POINT>,
+        origin: impl FnOnce(&View) -> anyhow::Result<POINT>,
+    ) -> Option<glass::Position> {
+        if !self.button.pressed() && input.is_none() {
+            return None;
+        }
+        let active = state.pin_live(now) || state.enabled && state.until.is_some_and(|u| u > now);
+        let v = &mut state.view;
+        let Some((_, x, y)) = self.last.as_ref().filter(|(prev, x, y)| {
+            active
+                && prev.same_surface(v)
+                && self.button.attached(self.top.hwnd)
+                && origin(v).is_ok_and(|pt| (pt.x, pt.y) == (*x, *y))
+        }) else {
+            self.button.cancel();
+            return None;
+        };
+        let action = input.or_else(|| self.button.follow(cursor))?;
+        v.interact(action, *x, *y)
+    }
+
     fn with_icons(dir: std::path::PathBuf) -> Self {
         Self {
             art: wing::Art::new(dir),
@@ -2108,10 +2105,14 @@ impl Windows {
         // Windows can hide a layered window externally. A matching view
         // alone is not proof that the last pixels are still on screen.
         let restore = self.anchor.is_some() && !self.top.visible();
+        // The click region is a separate owned HWND. A hidden or failed
+        // control must recover even when all the drawn pixels are unchanged.
+        let restore_button = self.anchor.is_some() && !self.button.visible(self.top.hwnd);
         let restore_shop = !self.shop.visible() && marked_slots(v).next().is_some();
         let restore_field = !v.combat && !v.plan.hints.is_empty() && !self.field.visible();
         if !focus_changed
             && !restore
+            && !restore_button
             && !restore_shop
             && !restore_field
             && self
@@ -2240,7 +2241,8 @@ impl Windows {
                     && old.plan.ai == v.plan.ai
                     && old.plan.step == v.plan.step
             });
-        if repaint || prior.is_some_and(|old| old.position != v.position) {
+        let moved = prior.is_some_and(|old| old.position != v.position);
+        if repaint || moved {
             self.tip.hide();
             self.hovered = None;
             if let Some(caption) = Caption::new(v, w, f) {
@@ -2276,10 +2278,6 @@ impl Windows {
                     width: caption.width,
                     height: caption.height,
                 };
-                // A control failure must not take the actual advice down with it.
-                if self.button.place(self.top.hwnd, anchor).is_err() {
-                    self.button.hide();
-                }
                 self.anchor = Some(anchor);
             } else {
                 self.art.focused = false;
@@ -2287,6 +2285,12 @@ impl Windows {
                 self.button.hide();
                 self.anchor = None;
                 self.top.hide();
+            }
+        }
+        if let Some(anchor) = self.anchor.filter(|_| restore_button || repaint || moved) {
+            // A control failure must not take the actual advice down with it.
+            if self.button.place(self.top.hwnd, anchor).is_err() {
+                self.button.hide();
             }
         }
         self.last = Some((v.clone(), pos.x, pos.y));
@@ -2299,9 +2303,18 @@ struct Layer {
     #[cfg(any(test, feature = "smoke"))]
     pixels: Option<image::RgbaImage>,
 }
+// These windows are created and destroyed on the painter thread. Never
+// change or destroy a handle recycled by Windows for another thread.
+fn owned_window(hwnd: HWND) -> bool {
+    !hwnd.0.is_null()
+        && unsafe {
+            GetWindowThreadProcessId(hwnd, None)
+                == windows::Win32::System::Threading::GetCurrentThreadId()
+        }
+}
 impl Drop for Layer {
     fn drop(&mut self) {
-        if !self.hwnd.0.is_null() {
+        if owned_window(self.hwnd) {
             unsafe {
                 let _ = DestroyWindow(self.hwnd);
             }
@@ -2310,11 +2323,11 @@ impl Drop for Layer {
 }
 impl Layer {
     fn visible(&self) -> bool {
-        !self.hwnd.0.is_null() && unsafe { IsWindowVisible(self.hwnd).as_bool() }
+        owned_window(self.hwnd) && unsafe { IsWindowVisible(self.hwnd).as_bool() }
     }
     fn hide(&self) {
         unsafe {
-            if !self.hwnd.0.is_null() && IsWindowVisible(self.hwnd).as_bool() {
+            if self.visible() {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         }
@@ -2328,7 +2341,7 @@ impl Layer {
         draw: impl FnOnce(&mut Canvas),
     ) -> anyhow::Result<()> {
         unsafe {
-            if self.hwnd.0.is_null() {
+            if !owned_window(self.hwnd) {
                 self.hwnd = CreateWindowExW(
                     WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
                     w!("STATIC"),

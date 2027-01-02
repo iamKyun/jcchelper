@@ -85,6 +85,47 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 }
 
 impl Button {
+    // Stop at the first completed gesture. If a second press is queued
+    // behind the release, it must hit-test against the new placement on
+    // the next pass. A move by itself is always a provisional preview.
+    pub fn drain(
+        &mut self,
+        messages: impl Iterator<Item = MSG>,
+        mut dispatch: impl FnMut(&mut Self, &MSG),
+    ) -> Option<Action> {
+        for message in messages {
+            let action = self.handle(&message);
+            dispatch(self, &message);
+            if matches!(
+                action,
+                Some(Action::Drag { released: true, .. } | Action::Toggle | Action::Reset)
+            ) {
+                return action;
+            }
+        }
+        None
+    }
+
+    pub fn attached(&self, owner: HWND) -> bool {
+        owned_window(self.hwnd) && unsafe { GetWindow(self.hwnd, GW_OWNER).ok() == Some(owner) }
+    }
+
+    pub fn visible(&self, owner: HWND) -> bool {
+        self.attached(owner) && self.in_place()
+    }
+
+    fn in_place(&self) -> bool {
+        let Some((x, y, w, h)) = self.bounds else {
+            return false;
+        };
+        let mut rect = RECT::default();
+        unsafe {
+            IsWindowVisible(self.hwnd).as_bool()
+                && GetWindowRect(self.hwnd, &mut rect).is_ok()
+                && (rect.left, rect.top, rect.right, rect.bottom) == (x, y, x + w, y + h)
+        }
+    }
+
     pub fn pressed(&self) -> bool {
         self.press.is_some()
     }
@@ -118,7 +159,7 @@ impl Button {
         self.motion(pt, true)
     }
     fn check_cancelled(&mut self) {
-        if !self.hwnd.0.is_null() && unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } != 0 {
+        if owned_window(self.hwnd) && unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } != 0 {
             unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0) };
             self.cancel();
         }
@@ -130,18 +171,10 @@ impl Button {
         if !(x..x + w).contains(&pt.x) || !(y..y + h).contains(&pt.y) {
             return false;
         }
-        // Reject a queued press left over from another placement. Check the
-        // same physical region as Windows, only on button clicks.
-        unsafe {
-            let mut rect = RECT::default();
-            if !IsWindowVisible(self.hwnd).as_bool()
-                || GetWindowRect(self.hwnd, &mut rect).is_err()
-                || (rect.left, rect.top, rect.right, rect.bottom) != (x, y, x + w, y + h)
-            {
-                return false;
-            }
-            PtInRegion(region.0, pt.x - x, pt.y - y).as_bool()
-        }
+        // A queued press must still belong to the displayed polygon.
+        owned_window(self.hwnd)
+            && self.in_place()
+            && unsafe { PtInRegion(region.0, pt.x - x, pt.y - y).as_bool() }
     }
     pub fn handle(&mut self, msg: &MSG) -> Option<Action> {
         let (x, y, width, height) = self.bounds?;
@@ -290,8 +323,10 @@ impl Button {
         self.cancel();
         if self.bounds.take().is_some() {
             self.region = None;
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            if owned_window(self.hwnd) {
+                unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                }
             }
         }
     }
@@ -304,7 +339,10 @@ impl Button {
         let x = center.x - width / 2;
         let y = center.y - height / 2;
         let bounds = Some((x, y, width, height));
-        let shown = !self.hwnd.0.is_null() && unsafe { IsWindowVisible(self.hwnd).as_bool() };
+        if !self.hwnd.0.is_null() && !self.attached(owner) {
+            *self = Self::default();
+        }
+        let shown = self.in_place();
         if self.bounds == bounds && shown {
             return Ok(());
         }
@@ -335,7 +373,10 @@ impl Button {
                     Some(instance),
                     None,
                 )?;
-                // Alpha zero would also make the button click-through.
+            }
+            if self.bounds.is_none() {
+                // Creation may have succeeded before a transient setup
+                // failure. Retry alpha before showing this same HWND.
                 SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 1, LWA_ALPHA)?;
             }
             if self
@@ -399,7 +440,7 @@ impl Button {
 impl Drop for Button {
     fn drop(&mut self) {
         self.cancel();
-        if !self.hwnd.0.is_null() {
+        if owned_window(self.hwnd) {
             unsafe {
                 let _ = DestroyWindow(self.hwnd);
             }
@@ -410,6 +451,204 @@ impl Drop for Button {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(x: i32, y: i32) -> anyhow::Result<(Windows, State, POINT)> {
+        let origin = POINT { x, y };
+        let mut hud = Windows::default();
+        let mut state = State {
+            enabled: true,
+            until: Some(Instant::now() + Duration::from_secs(30)),
+            view: View {
+                width: 1920,
+                height: 1080,
+                viewport: (1920, 1080).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        state.view.plan.heading = "本轮".into();
+        hud.at(&state.view, origin, 1920, 1080)?;
+        Ok((hud, state, origin))
+    }
+
+    #[test]
+    fn consecutive_gestures_commit_in_order_and_check_the_moved_handle() -> anyhow::Result<()> {
+        let (mut hud, mut state, origin) = fixture(-23200, -18800)?;
+        let start = hud.anchor.unwrap().mascot();
+        let end = POINT {
+            x: start.x - 800,
+            y: start.y + 620,
+        };
+        let hwnd = hud.button.hwnd;
+        let event = |message, pt| MSG {
+            hwnd,
+            message,
+            pt,
+            ..Default::default()
+        };
+        // One backlog can contain a complete flick, a queued press at the
+        // old location and two complete clicks at the moved location.
+        let mut queue = [
+            event(WM_LBUTTONDOWN, start),
+            event(WM_LBUTTONUP, end),
+            event(WM_LBUTTONDOWN, start),
+            event(WM_LBUTTONUP, start),
+            event(WM_LBUTTONDOWN, end),
+            event(WM_LBUTTONUP, end),
+            event(WM_LBUTTONDOWN, end),
+            event(WM_LBUTTONUP, end),
+            event(WM_RBUTTONDOWN, end),
+        ]
+        .into_iter();
+        let mut count = 0;
+        for (completed, expanded, position) in [
+            (2, false, end),
+            (6, true, end),
+            (8, false, end),
+            (9, false, start),
+        ] {
+            let command = hud.button.drain(&mut queue, |_, _| count += 1);
+            assert_eq!(count, completed);
+            assert!(command.is_some() && !hud.button.pressed());
+            assert!(hud
+                .apply_input(&mut state, Instant::now(), command, None, |_| Ok(origin))
+                .is_none());
+            hud.at(&state.view, origin, 1920, 1080)?;
+            assert_eq!(hud.anchor.unwrap().mascot(), position);
+            assert_eq!(state.view.detailed, expanded);
+            assert_eq!(state.view.position.is_none(), completed == 9);
+            assert_eq!(hud.button.hwnd, hwnd);
+        }
+        assert!(queue.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn release_cannot_cross_focus_client_geometry_or_owner_loss() -> anyhow::Result<()> {
+        for loss in 0..5 {
+            let (mut hud, mut state, origin) = fixture(-26700, -24300)?;
+            let start = hud.anchor.unwrap().mascot();
+            let hwnd = hud.button.hwnd;
+            let down = MSG {
+                hwnd,
+                message: WM_LBUTTONDOWN,
+                pt: start,
+                ..Default::default()
+            };
+            let up = MSG {
+                message: WM_LBUTTONUP,
+                pt: POINT {
+                    x: start.x - 420,
+                    y: start.y + 160,
+                },
+                ..down
+            };
+            let released = hud.button.drain([down, up].into_iter(), |_, _| {});
+            assert!(matches!(
+                released,
+                Some(Action::Drag { released: true, .. })
+            ));
+            match loss {
+                0 | 1 => {}
+                2 => state.view.pid += 1,
+                3 => state.enabled = false,
+                _ => unsafe {
+                    DestroyWindow(hud.top.hwnd)?;
+                },
+            }
+            hud.apply_input(&mut state, Instant::now(), released, None, |_| match loss {
+                0 => anyhow::bail!("lost focus"),
+                1 => Ok(POINT {
+                    x: origin.x + 1,
+                    ..origin
+                }),
+                _ => Ok(origin),
+            });
+            assert!(!hud.button.pressed() && state.view.position.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_pin_recovers_its_button_and_rejects_an_orphan_release() -> anyhow::Result<()> {
+        let (mut hud, state, origin) = fixture(-28300, -21600)?;
+        let render = |hud: &mut Windows| hud.at(&state.view, origin, 1920, 1080);
+        let start = hud.anchor.unwrap().mascot();
+        let top = hud.top.hwnd;
+        let original = hud.button.hwnd;
+        let hit = |hud: &Windows| {
+            assert_eq!(hud.anchor.unwrap().mascot(), start);
+            assert!(hud.button.visible(hud.top.hwnd) && hud.button.hit(start));
+            assert!(!hud.button.hit(POINT {
+                x: start.x + 80,
+                ..start
+            }));
+        };
+        hit(&hud);
+        unsafe {
+            let _ = ShowWindow(original, SW_HIDE);
+        }
+        assert!(!hud.button.visible(top) && hud.top.visible());
+        render(&mut hud)?;
+        hit(&hud);
+        assert_eq!((hud.top.hwnd, hud.button.hwnd), (top, original));
+        // A moved click window must not continue blocking the game at its
+        // stale location when the visible pixels need no other updates.
+        unsafe {
+            SetWindowPos(
+                original,
+                None,
+                start.x + 120,
+                start.y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )?;
+        }
+        assert!(!hud.button.hit(start));
+        render(&mut hud)?;
+        hit(&hud);
+        // Exercise a failed place() cleanup and both independently lost HWNDs.
+        hud.button.hide();
+        unsafe {
+            SetLayeredWindowAttributes(original, COLORREF(0), 0, LWA_ALPHA)?;
+        }
+        render(&mut hud)?;
+        hit(&hud);
+        let mut alpha = 0;
+        unsafe {
+            GetLayeredWindowAttributes(original, None, Some(&mut alpha), None)?;
+        }
+        assert_eq!(alpha, 1);
+        for destroy_owner in [false, true] {
+            let hwnd = hud.button.hwnd;
+            let down = MSG {
+                hwnd,
+                message: WM_LBUTTONDOWN,
+                pt: start,
+                ..Default::default()
+            };
+            hud.button.handle(&down);
+            assert!(hud.button.pressed());
+            unsafe {
+                DestroyWindow(if destroy_owner { hud.top.hwnd } else { hwnd })?;
+            }
+            render(&mut hud)?;
+            assert!(!hud.button.pressed());
+            assert!(hud
+                .button
+                .handle(&MSG {
+                    message: WM_LBUTTONUP,
+                    ..down
+                })
+                .is_none());
+            assert!(hud.top.visible());
+            hit(&hud);
+        }
+        hud.hide();
+        assert!(!hud.top.visible() && !hud.button.visible(hud.top.hwnd));
+        Ok(())
+    }
 
     #[test]
     fn native_window_routing_returns_to_the_client_after_move_or_hide() -> anyhow::Result<()> {
