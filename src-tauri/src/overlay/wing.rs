@@ -61,6 +61,7 @@ pub(super) struct Art {
     panel: Option<(Option<Frost>, bool, Pixmap)>,
     pub focused: bool,
     pub spots: Vec<Spot>,
+    pub scout_token: Option<super::scout::Token>,
 }
 impl Art {
     pub fn new(dir: PathBuf) -> Self {
@@ -192,6 +193,7 @@ impl<'a> Caption<'a> {
     }
     pub fn paint(&self, c: &mut Canvas, v: &View, art: &mut Art, above: bool) {
         art.spots.clear();
+        art.scout_token = None;
         let p = &v.plan;
         let u = self.scale;
         let font = u * TYPE_RATIO;
@@ -419,6 +421,9 @@ impl<'a> Caption<'a> {
                 && !p.step.is_empty()
                 && (p.ai.is_empty() || matches!(pace, Some(tactics::Pace::Save { .. })));
             if !glance || !top.watch(p, art) {
+                if insight.is_some() {
+                    art.scout_token = p.scout_token;
+                }
                 let title = if outline {
                     fit(self.line, 18., budget, font)
                 } else {

@@ -149,6 +149,7 @@ impl Row {
 }
 
 pub(super) struct Pending {
+    pub(super) submitted: Instant,
     expires: Instant,
     answer: Arc<OnceLock<Answers>>,
     pub(super) masks: [Vec<u8>; 5],
@@ -249,7 +250,8 @@ impl Supplements {
     ) -> Option<Pending> {
         let worker = self.worker.get_or_init(Mailbox::start).as_ref()?;
         let answer = Arc::new(OnceLock::new());
-        let expires = Instant::now() + MAX_AGE;
+        let submitted = Instant::now();
+        let expires = submitted + MAX_AGE;
         let job = Job {
             rows: Row::missing(b, strip),
             strip: strip.clone(),
@@ -258,6 +260,7 @@ impl Supplements {
             answer: Arc::downgrade(&answer),
         };
         worker.replace(job).then_some(Pending {
+            submitted,
             expires,
             answer,
             masks,
@@ -326,6 +329,7 @@ mod tests {
             strip,
             last: vec![192; 9],
             pending: Some(Pending {
+                submitted: Instant::now(),
                 answer: Arc::new(OnceLock::new()),
                 expires: Instant::now() + Duration::from_secs(3),
                 masks: std::array::from_fn(|i| vec![i as u8; 7]),
@@ -343,6 +347,10 @@ mod tests {
             expires: pending.expires,
             answer: Arc::downgrade(&pending.answer),
         }
+    }
+
+    fn unchanged(_: &Strip, slot: usize) -> Vec<u8> {
+        vec![slot as u8; 7]
     }
 
     #[test]
@@ -370,7 +378,7 @@ mod tests {
                     .unwrap()
                     .set(["A", "B", "A", "D", "E"].map(|v| Some(v.into())))
                     .unwrap();
-                assert!(active.complete(Some(54)));
+                assert!(active.complete(Some(54), unchanged).is_some());
                 assert_eq!(active.strip.ids[1].as_deref(), Some("B"));
                 assert!(active.strip.ids[3].is_none());
             } else {
@@ -389,7 +397,10 @@ mod tests {
     fn slow_reply_only_fills_unread_names_once() {
         let mut shop = shop();
         let reply = queued(&shop);
-        assert!(!shop.complete(Some(54)));
+        let submitted = shop.pending.as_ref().unwrap().submitted;
+        assert!(shop
+            .complete(Some(54), |_, _| panic!("still pending"))
+            .is_none());
         assert_eq!(shop.strip.names(), ["A"]);
         // The helper cannot replace an existing ID or populate a known hole.
         reply
@@ -398,7 +409,7 @@ mod tests {
             .unwrap()
             .set(["B", "C", "other", "wrong", "A"].map(|v| Some(v.into())))
             .unwrap();
-        assert!(shop.complete(Some(54)));
+        assert_eq!(shop.complete(Some(54), unchanged), Some(submitted));
         assert_eq!(
             shop.strip.ids,
             [
@@ -411,8 +422,103 @@ mod tests {
         );
         assert!(shop.strip.fully_read());
         assert_eq!(shop.known.len(), 1);
-        assert!(!shop.complete(Some(54)));
+        assert!(shop
+            .complete(Some(54), |_, _| panic!("already consumed"))
+            .is_none());
         assert!(reply.answer.upgrade().is_none());
+    }
+
+    #[test]
+    fn one_unsampled_stroke_cannot_receive_the_old_name_or_seed_a_glyph() {
+        use super::super::{band_key, glyph, name_region};
+        let (width, height) = (1280, 195);
+        let stride = width * 4 + 8;
+        let mut data = vec![0u8; stride * height];
+        let mut subject = shop();
+        subject.strip.pc = true;
+        let area = |slot| name_region(true, None, slot, true);
+        let (mut px, mut py) = (0, 0);
+        for slot in [0, 1] {
+            let x = width * area(slot).0 as usize / 1000 + 8;
+            let y = height * area(slot).1 as usize / 1000 + 6;
+            for row in y..y + 11 {
+                for col in x..x + 12 + slot {
+                    data[row * stride + col * 4..][..3].fill(235);
+                }
+            }
+            if slot == 0 {
+                px = x + 6;
+                // The coarse key samples every other row.
+                py = y + 3 + usize::from((y + 3) % 2 == (height * 805 / 1000) % 2);
+            }
+        }
+        let frame = Pixels {
+            data: &data,
+            width,
+            height,
+            stride,
+            bgra: false,
+        };
+        let pending = subject.pending.as_mut().unwrap();
+        pending.masks = std::array::from_fn(|i| glyph(&frame, &subject.strip, i));
+        let original = pending.masks[0].clone();
+        assert!(!original.is_empty() && pending.masks[4].is_empty());
+        let submitted = pending.submitted;
+        let key = band_key(&frame);
+        data[py * stride + px * 4..][..3].fill(0);
+        let current = Pixels {
+            data: &data,
+            width,
+            height,
+            stride,
+            bgra: false,
+        };
+        assert_eq!(key, band_key(&current));
+        assert_ne!(original, glyph(&current, &subject.strip, 0));
+        queued(&subject)
+            .answer
+            .upgrade()
+            .unwrap()
+            .set(["old", "fresh", "known", "empty", "invisible"].map(|v| Some(v.into())))
+            .unwrap();
+        assert_eq!(
+            subject.complete(Some(54), |strip, slot| {
+                assert!(slot < 2);
+                glyph(&current, strip, slot)
+            }),
+            Some(submitted)
+        );
+        assert_eq!(
+            subject.strip.ids,
+            [None, Some("fresh".into()), Some("A".into()), None, None]
+        );
+        assert!(subject.pending.is_none() && subject.known.is_empty());
+        assert!(subject
+            .glyphs
+            .iter()
+            .all(|(mask, id)| mask != &original && id == "fresh"));
+    }
+
+    #[test]
+    fn rejected_supplement_is_not_a_receipt_or_a_new_shop() {
+        let mut subject = shop();
+        subject.attempts = 1;
+        let job = queued(&subject);
+        job.answer
+            .upgrade()
+            .unwrap()
+            .set([Some("old".into()), None, None, None, None])
+            .unwrap();
+        assert!(subject
+            .complete(Some(54), |_, slot| {
+                assert_eq!(slot, 0);
+                vec![14; 7]
+            })
+            .is_none());
+        assert_eq!(subject.strip.names(), ["A"]);
+        assert_eq!(subject.attempts, 1);
+        assert!(job.answer.upgrade().is_none());
+        assert!(subject.known.is_empty() && subject.glyphs.is_empty());
     }
 
     #[test]
@@ -436,7 +542,9 @@ mod tests {
                     first.pending.as_mut().unwrap().expires = Instant::now();
                 }
                 let gold = if reason == 3 { 56 } else { 54 };
-                assert!(!first.complete(Some(gold)));
+                assert!(first
+                    .complete(Some(gold), |_, _| panic!("stale reply"))
+                    .is_none());
             }
             assert!(reply.answer.upgrade().is_none());
             assert!(first.strip.names().iter().all(|v| v == "A"));

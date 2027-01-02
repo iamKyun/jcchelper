@@ -325,7 +325,7 @@ function render(reset=false){
   // A countdown tick alone should not repaint the board. Crossing an action
   // cutoff must still withdraw a late roll or a pending remote comparison.
   const seconds=b.economy.timer;
-  const band=Number.isInteger(seconds)&&seconds>=0&&seconds<=90?(seconds<2?1:seconds<5?4:seconds<=8?8:90):null;
+  const band=Number.isInteger(seconds)&&seconds>=0&&seconds<=90?(seconds<2?1:seconds<5?4:seconds<=8?8:seconds<12?11:90):null;
   const key=JSON.stringify([{...b,tasks:undefined,tours:undefined,economy:{...b.economy,timer:band}},manual,tab,source,signal,TargetScan.hint,live,res,interval,mismatch,state?.held,artRev]);
   if(!reset&&lastBoard===key){Coach.tick();return;}
   lastBoard=key;
@@ -625,7 +625,7 @@ function frame(data){
       }
       return;
     }
-    if(f.scout){TargetScan.cancel();Coach.scouted(f);return;}
+    if(f.scout){TargetScan.cancel();Coach.scouted(f,data.held);return;}
     if(f.draft){
       if(source!=='live'||!state?.board?.match||(!Journal.active()&&!Coach.hasSession()))return;
       Object.assign(f,{...state.board,round:f.round||auto.round,shop:[],choices:[],events:[],combat:false,draft:true,missions:[]});
@@ -715,6 +715,7 @@ function receive(msg){
       if(!team||team.heroes.length!==data.comp.heroes.length||
         team.heroes.some((h,i)=>h.heroId!==data.comp.heroes[i].heroId))break;
       Object.assign(team,data.comp);
+      if(Coach.current()?.r.c===team)render(true);
       Guide.diagramReady(team);
       break;
     }

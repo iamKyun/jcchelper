@@ -43,7 +43,8 @@ function paths(grid,start,occupied){
 function recent(part,s){
   return part?.source==='observed'&&part.round===s.round&&part.session===s.session&&
     part.layout===s.layout&&integer(part.atMs,0,s.nowMs)&&s.nowMs-part.atMs<=s.maxAgeMs&&
-    !part.obscured&&!part.roundHeld&&!part.manual&&!part.preview&&!part.replay&&!part.fromPaste;
+    !part.obscured&&!part.roundHeld&&!part.manual&&!part.preview&&!part.replay&&!part.fromPaste&&
+    !part.held&&!part.draft&&!part.combat&&!part.rolling&&!part.finished&&!part.seasonMismatch&&!part.lineupPage;
 }
 
 function board(team,enemy,s){
@@ -66,13 +67,16 @@ function validate(s){
   if(!s||turn(s.round)==null||!Number.isSafeInteger(s.session)||s.session<1||
     !Number.isSafeInteger(s.layout)||s.layout<1||!Number.isSafeInteger(s.nowMs)||
     !Number.isSafeInteger(s.maxAgeMs)||s.maxAgeMs<0||
+    (s.source!==undefined&&s.source!=='observed'&&s.source!=='live')||
     s.phase!=='own-planning'||s.rolling!==false||s.pendingBuy!==false||s.shopComplete!==true||
-    s.manual||s.preview||s.replay||s.fromPaste||s.draft||s.held||s.roundHeld||s.combat||
+    s.manual||s.preview||s.replay||s.fromPaste||s.draft||s.held||s.roundHeld||s.combat||s.scout||
+    s.finished||s.obscured||s.seasonMismatch||s.lineupPage||s.choices?.length||s.pendingSwap||
     !integer(s.seconds,1,90)||!integer(s.requiredSeconds,1,s.seconds))return;
   const {pairing,orientation:o}=s;
   if(!recent(pairing,s)||!recent(o,s)||pairing.confirmed!==true||
     !integer(pairing.opponent,1,7)||s.enemy?.opponent!==pairing.opponent||o.opponent!==pairing.opponent||
     s.enemy.identityVerified!==true||o.measured!==true||s.own?.atMs<=s.enemy.atMs||
+    pairing.atMs<s.enemy.atMs||o.atMs<s.enemy.atMs||
     typeof o.flip!=='boolean'||typeof o.oddRight!=='boolean')return;
   const own=board(s.own,false,s),enemy=board(s.enemy,true,s);
   if(!own||!enemy||!own.some(p=>p.id===s.mover)||!['approach','protect'].includes(s.goal)||

@@ -586,24 +586,26 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                             }
                             r.observe_roll(strip);
                         }
+                        let supplement = probe.supplement;
                         pace.observe_probe(probe, at);
                         // A static shop can yield no new capture until the next full scan.
                         let remaining = pace.full.map_or(0, |at| {
                             at.saturating_duration_since(Instant::now()).as_millis() as u64
                         });
-                        let Some(seq) = state.hud.publish_current(
+                        let Some(hold) = state.hud.publish_probe(
                             focus,
                             game,
                             pace.area,
                             pace.strip.clone(),
-                            false,
                             remaining + 650,
+                            (changed && epoch == state.epoch.load(Ordering::SeqCst))
+                                .then_some((&state.log, at, supplement)),
                         ) else {
                             suspended = true;
                             return Ok(None);
                         };
-                        if changed && epoch == state.epoch.load(Ordering::SeqCst) {
-                            state.log.shop(&pace.strip, seq, at.elapsed().as_millis());
+                        if hold {
+                            pace.recheck_soon(at);
                         }
                     }
                 }
@@ -679,12 +681,12 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                     .is_some_and(|u| u > begin + Duration::from_millis(950));
             pace.strip = frame.strip.clone();
             if show {
-                let Some(seq) = state.hud.publish_current(
+                let Some(seq) = state.hud.publish_board(
                     focus,
                     game,
                     pace.area,
-                    frame.strip.clone(),
-                    frame.combat,
+                    &frame,
+                    frost,
                     if fast && pace.ready {
                         interval + 650
                     } else {
@@ -694,7 +696,7 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                     suspended = true;
                     return Ok(None);
                 };
-                serial = state.hud.prime(seq, &frame, frost);
+                serial = seq;
             } else if live
                 && target.is_some()
                 && (frame.lineup_page.is_some() || frame.matched)
@@ -934,15 +936,21 @@ impl Schedule {
         if self.strip.gold != strip.gold {
             self.level = None;
         }
-        if !probe.filled && (self.strip.ids != strip.ids || self.strip.empty != strip.empty) {
+        if probe.supplement.is_none()
+            && (self.strip.ids != strip.ids || self.strip.empty != strip.empty)
+        {
             self.burst = Some(now + Duration::from_millis(1400));
             let uncertain = strip.ids.iter().all(Option::is_none);
             if removed_one(&self.strip, &strip) || uncertain {
-                self.recheck = true;
-                self.full = self.full.map(|f| f.min(now + Duration::from_millis(115)));
+                self.recheck_soon(now);
             }
         }
         self.strip = strip;
+    }
+
+    fn recheck_soon(&mut self, now: Instant) {
+        self.recheck = true;
+        self.full = self.full.map(|f| f.min(now + Duration::from_millis(115)));
     }
 
     fn suspend(&mut self, focus: u64) -> bool {
@@ -1455,7 +1463,7 @@ mod tests {
         pace.observe_probe(
             Probe {
                 strip: strip.clone(),
-                filled: false,
+                supplement: None,
             },
             start,
         );
@@ -1466,7 +1474,7 @@ mod tests {
         pace.observe_probe(
             Probe {
                 strip: strip.clone(),
-                filled: true,
+                supplement: Some(start),
             },
             after(92),
         );
@@ -1478,7 +1486,7 @@ mod tests {
         pace.observe_probe(
             Probe {
                 strip: strip.clone(),
-                filled: false,
+                supplement: None,
             },
             after(230),
         );
@@ -1490,7 +1498,7 @@ mod tests {
         pace.observe_probe(
             Probe {
                 strip,
-                filled: false,
+                supplement: None,
             },
             after(350),
         );
@@ -1560,7 +1568,7 @@ mod tests {
             pace.observe_probe(
                 Probe {
                     strip,
-                    filled: false,
+                    supplement: None,
                 },
                 now,
             );

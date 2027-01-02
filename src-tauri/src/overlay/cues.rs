@@ -33,13 +33,19 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Announcement {
+    Voice(usize),
+    Effect(usize),
+}
+
 #[derive(Default)]
 pub(super) struct Feedback {
     effects: bool,
     speak: bool,
     // Index in this round's seen actions. A repaint of the same checked
     // action must not interrupt a line that is still playing.
-    voiced: Option<usize>,
+    announced: Option<Announcement>,
     primed: Option<u64>,
     pending: Option<Action>,
     round: String,
@@ -52,22 +58,26 @@ impl Feedback {
         if (self.effects, self.speak) != (effects, speak) {
             // Turning sound on must never announce the existing panel.
             let _ = self.consume(false, Instant::now());
-            if !speak {
-                self.stop_voice();
+            if matches!(self.announced, Some(Announcement::Voice(_)) if !speak)
+                || matches!(self.announced, Some(Announcement::Effect(_)) if !effects)
+            {
+                self.stop_action();
             }
             self.effects = effects;
             self.speak = speak;
         }
     }
 
-    pub(super) fn stop_voice(&mut self) {
-        if self.voiced.take().is_some() {
-            crate::sound::stop_match_voice();
+    pub(super) fn stop_action(&mut self) {
+        match self.announced.take() {
+            Some(Announcement::Voice(_)) => crate::sound::stop_match_voice(),
+            Some(Announcement::Effect(_)) => crate::sound::discard_match_effect(),
+            None => {}
         }
     }
 
     pub(super) fn invalidate(&mut self) {
-        self.stop_voice();
+        self.stop_action();
         self.primed = None;
         self.pending = None;
         // Keep this round's history through Alt+Tab, pauses and fast probes.
@@ -107,9 +117,12 @@ impl Feedback {
             }
         }
         self.last = Some((now, cue));
-        if matches!(sound, Cue::Recorded(_)) {
-            self.voiced = Some(self.seen.len() - 1);
-        }
+        let index = self.seen.len() - 1;
+        self.announced = Some(if matches!(sound, Cue::Recorded(_)) {
+            Announcement::Voice(index)
+        } else {
+            Announcement::Effect(index)
+        });
         Some(sound)
     }
 }
@@ -117,9 +130,9 @@ impl Feedback {
 impl State {
     pub(super) fn prepare_cue(&mut self, raw: &Value, db: &Value) {
         let action = self.checked_action(raw, db);
-        if let Some(i) = self.cues.voiced {
+        if let Some(Announcement::Voice(i) | Announcement::Effect(i)) = self.cues.announced {
             if self.cues.seen.get(i) != action.as_ref() {
-                self.cues.stop_voice();
+                self.cues.stop_action();
             }
         }
         self.cues.pending = action.filter(|a| !self.cues.seen.contains(a));
@@ -264,11 +277,17 @@ mod tests {
                 line.or(effects.then_some(Cue::Buy))
             );
             assert_eq!(
-                hub.state.lock().unwrap().cues.voiced.is_some(),
+                matches!(
+                    hub.state.lock().unwrap().cues.announced,
+                    Some(Announcement::Voice(_))
+                ),
                 line.is_some()
             );
             hub.configure(&json!({"enabled":true,"speakTips":false,"cueSounds":true}));
-            assert!(hub.state.lock().unwrap().cues.voiced.is_none());
+            assert!(!matches!(
+                hub.state.lock().unwrap().cues.announced,
+                Some(Announcement::Voice(_))
+            ));
             let next = apply(&hub, &f, &mut plan);
             assert_eq!(presented(&hub, &next, true, now + GAP), None);
         }
@@ -291,10 +310,13 @@ mod tests {
             let now = Instant::now();
             assert!(presented(&hub, &snapshot, true, now).is_some());
             // Exercise the same invalidation paths even in builds without recordings.
-            hub.state.lock().unwrap().cues.voiced = Some(0);
+            hub.state.lock().unwrap().cues.announced = Some(Announcement::Voice(0));
             let same = apply(&hub, &f, &mut plan);
             assert_eq!(presented(&hub, &same, true, now + GAP), None);
-            assert_eq!(hub.state.lock().unwrap().cues.voiced, Some(0));
+            assert_eq!(
+                hub.state.lock().unwrap().cues.announced,
+                Some(Announcement::Voice(0))
+            );
             match case {
                 0 => hub.reset(),
                 1 => {
@@ -322,9 +344,65 @@ mod tests {
                 }
             }
             assert!(
-                hub.state.lock().unwrap().cues.voiced.is_none(),
+                hub.state.lock().unwrap().cues.announced.is_none(),
                 "case {case}"
             );
+        }
+    }
+
+    #[test]
+    fn pending_effect_follows_the_action_through_fast_reads_and_focus_changes() {
+        for case in [
+            "refresh",
+            "background",
+            "cancel",
+            "mute",
+            "disable",
+            "pause",
+        ] {
+            let (mut f, mut raw) = linked_scene(0);
+            let hub = enabled();
+            let first = apply(&hub, &f, &mut raw);
+            let at = Instant::now();
+            assert_eq!(presented(&hub, &first, true, at), Some(Cue::Buy));
+            let same = apply(&hub, &f, &mut raw);
+            assert_eq!(presented(&hub, &same, true, at), None);
+            assert_eq!(
+                hub.state.lock().unwrap().cues.announced,
+                Some(Announcement::Effect(0))
+            );
+            match case {
+                "refresh" => {
+                    f.strip.ids.swap(1, 2);
+                    hub.publish_probe(
+                        hub.focus_epoch(),
+                        (1, 2),
+                        (1920, 1080).into(),
+                        f.strip.clone(),
+                        30_000,
+                        None,
+                    )
+                    .unwrap();
+                }
+                "background" => {
+                    let mut state = hub.state.lock().unwrap();
+                    let epoch = state.publication;
+                    assert!(state.lost_surface(first.0, epoch, &first.1));
+                }
+                "cancel" => {
+                    raw["rolling"] = json!(true);
+                    hub.apply_targets(&raw, &catalog());
+                }
+                "mute" => {
+                    hub.configure(&json!({"enabled":true,"cueSounds":false,"speakTips":true}));
+                }
+                "disable" => {
+                    hub.configure(&json!({"enabled":false}));
+                }
+                _ => hub.reset(),
+            }
+            assert!(hub.state.lock().unwrap().cues.announced.is_none(), "{case}");
+            assert_eq!(presented(&hub, &first, true, at + GAP), None, "{case}");
         }
     }
 

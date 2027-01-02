@@ -39,7 +39,7 @@ const context=vm.createContext({
 });
 const run=code=>vm.runInContext(code,context);
 element('settingsPage').hidden=true;
-for(const name of ['sounds','lineup','roster','mains','lock-offer','team-choice','coach','library-sync','settings','app']){
+for(const name of ['sounds','lineup','roster','mains','lock-offer','team-choice','scout','scout-cells','coach','library-sync','settings','app']){
   run(fs.readFileSync(require.resolve('../ui/'+name+'.js'),'utf8'));
 }
 run(`

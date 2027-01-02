@@ -223,6 +223,49 @@ mod tests {
         );
     }
     #[test]
+    fn unchanged_live_marks_recover_independently_after_external_hide() -> anyhow::Result<()> {
+        let hub = board();
+        let mut hud = Windows::default();
+        let origin = POINT {
+            x: -30110,
+            y: -28730,
+        };
+        let mut live = hub.state.lock().unwrap().view.clone();
+        live.plan.hints = vec![Hint {
+            x: 240,
+            y: 620,
+            label: "上场".into(),
+            ..Default::default()
+        }];
+        let render = |hud: &mut Windows, v: &View| hud.at(v, origin, SIZE.0 as i32, SIZE.1 as i32);
+        render(&mut hud, &live)?;
+        assert!(hud.shop.visible() && hud.field.visible() && hud.top.visible());
+        let windows = (hud.shop.hwnd, hud.field.hwnd, hud.top.hwnd);
+        let button = hud.button.handle_for_test();
+        render(&mut hud, &live)?;
+        assert!(hud.shop_paint.is_none());
+        hud.shop.hide();
+        render(&mut hud, &live)?;
+        assert!(hud.shop.visible() && hud.shop_paint.is_some() && hud.field.visible());
+        hud.field.hide();
+        render(&mut hud, &live)?;
+        assert!(hud.field.visible() && hud.shop.visible() && hud.shop_paint.is_none());
+        assert_eq!(windows, (hud.shop.hwnd, hud.field.hwnd, hud.top.hwnd));
+        assert_eq!(button, hud.button.handle_for_test());
+
+        // An old window handle must not restore a cleared hint or badge.
+        hud.shop.hide();
+        hud.field.hide();
+        live.plan.pending_shop = true;
+        live.plan.hints.clear();
+        for _ in 0..2 {
+            render(&mut hud, &live)?;
+            assert!(!hud.shop.visible() && !hud.field.visible() && hud.shop_paint.is_none());
+        }
+        hud.hide();
+        Ok(())
+    }
+    #[test]
     fn late_reads_and_external_hide_keep_the_handle_and_anchor_stable() -> anyhow::Result<()> {
         let hub = board();
         let mut hud = Windows::default();

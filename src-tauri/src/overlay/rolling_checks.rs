@@ -397,6 +397,151 @@ fn rapid_duplicate_offer_can_only_spend_the_reserved_four_once() {
 }
 
 #[test]
+fn merged_holdings_retire_the_other_copy_even_when_a_newer_shop_overtakes() {
+    for overtaken in [false, true] {
+        let (hub, mut f, db, mut raw) = scene("pair");
+        full(&hub, &f, &db, &mut raw);
+        let focus = hub.focus_epoch();
+        let viewport = (2560, 1440).into();
+        for i in [2, 4] {
+            f.strip.ids[i] = Some("4569".into());
+        }
+        assert_eq!(
+            hub.publish_probe(focus, (1, 2), viewport, f.strip.clone(), 25_000, None),
+            Some(false)
+        );
+        assert_eq!(marks(&view(&hub)).len(), 2);
+
+        f.strip.ids[2] = None;
+        f.strip.empty[2] = true;
+        f.strip.gold = Some(50);
+        f.economy.gold = Some(50);
+        f.pieces.pop();
+        f.pieces[1].star = 2;
+        if overtaken {
+            hub.await_board(&f);
+            f.strip.ids.swap(0, 1);
+            hub.publish_probe(focus, (1, 2), viewport, f.strip.clone(), 25_000, None)
+                .unwrap();
+        } else {
+            hub.publish_board(focus, (1, 2), viewport, &f, None, 25_000)
+                .unwrap();
+        }
+        let after = view(&hub);
+        assert_eq!(after.strip.ids[4].as_deref(), Some("4569"));
+        assert!(after.plan.focus.offer.is_none() && marks(&after).is_empty());
+        hub.apply_targets(&raw, &db);
+        assert_eq!(view(&hub), after);
+        let mut s = hub.state.lock().unwrap();
+        let serial = s.serial;
+        assert!(s.roll.is_none() && s.take_cue(serial, &after, true, Instant::now()).is_none());
+    }
+}
+
+#[test]
+fn disabling_quick_reads_withdraws_pending_badges_instead_of_relighting_them() {
+    let (hub, mut f, db, mut raw) = scene("pair");
+    full(&hub, &f, &db, &mut raw);
+    for i in [1, 3] {
+        f.strip.ids[i] = Some("4569".into());
+    }
+    assert_eq!(marks(&probe(&hub, &f.strip)).len(), 2);
+    f.strip.ids[1] = None;
+    assert!(probe(&hub, &f.strip).plan.pending_shop);
+    for fast in [false, true] {
+        hub.configure(&json!({"enabled":true,"fast":fast,"cueSounds":true}));
+        let v = view(&hub);
+        assert!(marks(&v).is_empty() && v.plan.focus.offer.is_none());
+        assert!(v.plan.watch_ids.is_empty());
+        let mut s = hub.state.lock().unwrap();
+        let serial = s.serial;
+        assert!(s.take_cue(serial, &v, true, Instant::now()).is_none());
+    }
+}
+
+#[test]
+fn normal_read_drops_only_the_obsolete_pair_when_other_targets_remain() {
+    for merged in [true, false] {
+        let (hub, mut f, db, mut raw) = scene("pair");
+        hub.configure(&json!({"enabled":true,"fast":false,"cueSounds":true}));
+        raw["watchIds"] = json!(["4569", "4559"]);
+        raw["watch"] = json!("约里克、蕾欧娜");
+        raw["targets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"4559","name":"蕾欧娜","priority":true,"price":4,"recruit":true}));
+        full(&hub, &f, &db, &mut raw);
+        f.strip.ids[1] = Some("4559".into());
+        f.strip.ids[3] = Some("4569".into());
+        if merged {
+            f.pieces.pop();
+            f.pieces[1].star = 2;
+        } else {
+            // A new one-star on the bench is neither a merge nor a reason
+            // to remove this pair from the watch list.
+            f.units.push("4559".into());
+            f.pieces.push(Piece {
+                name: Some("4559".into()),
+                slot: Some(5),
+                ..f.pieces.last().unwrap().clone()
+            });
+        }
+        hub.publish_board(
+            hub.focus_epoch(),
+            (1, 2),
+            (2560, 1440).into(),
+            &f,
+            None,
+            25_000,
+        )
+        .unwrap();
+        let v = view(&hub);
+        assert_eq!(marks(&v).len(), if merged { 1 } else { 2 });
+        assert_eq!(v.plan.watch_ids.contains(&"4569".to_string()), !merged);
+        assert!(v.plan.watch_ids.contains(&"4559".to_string()));
+        assert!(v.plan.focus.offer.is_none());
+        if merged {
+            assert!(!v.plan.watch.contains("约里克"));
+        }
+    }
+}
+
+#[test]
+fn multi_slot_changes_request_one_recheck_without_inferring_a_purchase() {
+    let (hub, mut f, db, mut raw) = scene("pair");
+    full(&hub, &f, &db, &mut raw);
+    let focus = hub.focus_epoch();
+    let publish = |shop: &Strip| {
+        hub.publish_probe(
+            focus,
+            (1, 2),
+            (2560, 1440).into(),
+            shop.clone(),
+            25_000,
+            None,
+        )
+    };
+    f.strip.ids[3] = Some("4569".into());
+    assert_eq!(publish(&f.strip), Some(false));
+    f.strip.ids.swap(0, 3);
+    f.strip.gold = Some(54);
+    assert_eq!(publish(&f.strip), Some(true));
+    f.strip.ids.swap(0, 1);
+    assert_eq!(publish(&f.strip), Some(false));
+    let held = view(&hub);
+    assert!(held.plan.pending_shop && held.plan.focus.offer.is_none());
+    assert!(marks(&held).is_empty());
+    // A slow read that crosses the closing timer and loses to the next
+    // probe does not establish whether the player bought a duplicate.
+    f.economy.timer = Some(3);
+    hub.await_board(&f);
+    f.strip.ids.swap(0, 1);
+    assert_eq!(publish(&f.strip), Some(false));
+    let after = view(&hub);
+    assert!(marks(&after).is_empty() && after.plan.focus.offer.is_none());
+}
+
+#[test]
 fn a_label_reappearing_alone_cannot_resume_a_buy_before_a_full_read() {
     let (hub, mut f, db, mut raw) = scene("pair");
     full(&hub, &f, &db, &mut raw);

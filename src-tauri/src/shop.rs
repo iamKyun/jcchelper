@@ -28,8 +28,9 @@ use supplement::{Pending, Row};
 
 pub(crate) struct Probe {
     pub strip: Strip,
-    // More lettering read from the same observation must not start a new burst.
-    pub filled: bool,
+    // A completed supplement is not a refresh. Retain only its submission
+    // timestamp, never the crop or recognition job, for the local receipt.
+    pub supplement: Option<Instant>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -144,20 +145,30 @@ impl Shop {
         self.strip = strip;
     }
 
-    fn complete(&mut self, gold: Option<u16>) -> bool {
-        let Some(pending) = self.pending.as_ref() else {
-            return false;
-        };
+    fn complete(
+        &mut self,
+        gold: Option<u16>,
+        current_mask: impl Fn(&Strip, usize) -> Vec<u8>,
+    ) -> Option<Instant> {
+        let pending = self.pending.as_ref()?;
         if pending.expired() || self.strip.gold != gold {
             self.pending = None;
-            return false;
+            return None;
         }
-        let Some(ids) = pending.result() else {
-            return false;
-        };
+        let ids = pending.result()?;
         let mut strip = self.strip.clone();
         for (i, id) in ids.iter().enumerate() {
-            if strip.ids[i].is_none() && !strip.empty[i] && !strip.guarded(i) {
+            // The coarse scanline key tolerates a few pixels of shimmer.
+            // Accept a late label only if the full ink mask of that slot
+            // still matches its submission. No mask is not evidence. Do
+            // this only once, when a usable answer actually arrives.
+            if id.is_some()
+                && strip.ids[i].is_none()
+                && !strip.empty[i]
+                && !strip.guarded(i)
+                && !pending.masks[i].is_empty()
+                && current_mask(&strip, i) == pending.masks[i]
+            {
                 strip.ids[i].clone_from(id);
             }
         }
@@ -168,7 +179,7 @@ impl Shop {
             self.strip = strip;
             self.remember_complete();
         }
-        changed
+        changed.then_some(pending.submitted)
     }
 
     fn remember(&mut self, masks: &[Vec<u8>; 5], strip: &Strip) {
@@ -460,7 +471,7 @@ impl Reader {
                     pc,
                     ..Default::default()
                 },
-                filled: false,
+                supplement: None,
             };
         }
         let size = (b.width, b.height, pc);
@@ -487,7 +498,9 @@ impl Reader {
             && strip.empty == self.fast.strip.empty
             && !self.fast.strip.forms.is_some_and(|proof| proof.changed(b));
         if same {
-            let filled = self.fast.complete(gold);
+            let supplement = self
+                .fast
+                .complete(gold, |strip, slot| glyph(b, strip, slot));
             self.fast.strip.gold = gold;
             // A full OCR miss, an expired receipt or a wallet animation can
             // leave a static shop partially read. Retry at most once, on a
@@ -501,7 +514,7 @@ impl Reader {
             }
             return Probe {
                 strip: self.fast.strip.clone(),
-                filled,
+                supplement,
             };
         }
         self.fast.new_observation();
@@ -537,7 +550,7 @@ impl Reader {
         self.fast.remember_complete();
         Probe {
             strip,
-            filled: false,
+            supplement: None,
         }
     }
 
@@ -720,7 +733,7 @@ mod tests {
                 // being read. Even a late completion cannot cross stores.
                 reader.cache.data.strip = strip.clone();
                 let first = reader.quick_probe(&band, true, &queue);
-                assert!(!first.filled);
+                assert!(first.supplement.is_none());
                 let covered = vec![24u8; band.stride * band.height];
                 let black = Pixels {
                     data: &covered,
@@ -731,18 +744,18 @@ mod tests {
                 assert!(reader.fast.pending.is_none());
                 // Round trips to a previous board must start a new job.
                 let second = reader.quick_probe(&band, true, &queue);
-                assert!(!second.filled);
+                assert!(second.supplement.is_none());
                 assert!(reader.fast.pending.is_some());
                 // A newly clipped full frame invalidates even a perfect
                 // match with the previous cached strip and its OCR job.
                 reader.cache.obscured_shop = true;
                 let skipped = reader.quick_probe(&band, true, &queue);
-                assert!(!skipped.filled && !skipped.strip.fully_read());
+                assert!(skipped.supplement.is_none() && !skipped.strip.fully_read());
                 assert!(skipped.strip.names().is_empty() && skipped.strip.gold.is_none());
                 assert!(reader.fast.pending.is_none() && reader.fast.last.is_empty());
                 reader.cache.obscured_shop = false;
                 let visible = reader.quick_probe(&band, true, &queue);
-                assert!(!visible.filled && reader.fast.pending.is_some());
+                assert!(visible.supplement.is_none() && reader.fast.pending.is_some());
                 reader.suspend_for_replay();
                 assert!(reader.cache.data.replay);
                 assert!(reader.fast.pending.is_none() && reader.fast.last.is_empty());
@@ -768,11 +781,15 @@ mod tests {
                 let later = loop {
                     std::thread::sleep(Duration::from_millis(10));
                     let next = reader.quick_probe(&band, true, &queue);
-                    if next.filled || reader.fast.pending.is_none() {
+                    if next.supplement.is_some() || reader.fast.pending.is_none() {
                         break next;
                     }
                 };
-                assert!(later.filled, "no labels after {:?}", start.elapsed());
+                assert!(
+                    later.supplement.is_some(),
+                    "no labels after {:?}",
+                    start.elapsed()
+                );
                 let expected =
                     ["2554", "2560", "3559", "4553", "5566"].map(|s| Some(s.to_string()));
                 assert_eq!(later.strip.ids, expected);

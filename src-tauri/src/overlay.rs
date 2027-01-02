@@ -72,6 +72,7 @@ struct Plan {
     banner: String,
     pending_shop: bool,
     decision_token: Option<u64>,
+    scout_token: Option<scout::Token>,
     progress: Option<mission::Progress>,
     cue: Option<mission::Cue>,
     season: u16,
@@ -197,12 +198,14 @@ struct State {
     // A fast strip cannot renew full-board evidence for a conditional
     // explanation or for risking interest on a two-star search.
     full_read: bool,
+    scout_seconds: u16,
     anchors: Vec<(String, i32, i32)>,
     until: Option<Instant>,
     pin_until: Option<Instant>,
     enabled: bool,
     fast: bool,
     roll: Option<rolling::Window>,
+    shop_timing: Option<shop_timing::Pending>,
     roll_limit: Option<rolling::Limit>,
     cues: cues::Feedback,
     // The request and precise, validated Rig answer never come from a
@@ -226,6 +229,7 @@ impl State {
     }
 
     fn invalidate(&mut self) {
+        self.shop_timing = None;
         self.approved = None;
         self.cues.invalidate();
         self.until = None;
@@ -280,6 +284,7 @@ impl State {
             Pace::Roll { .. } if !plan.banner.is_empty() => {}
             Pace::Level { remix: false, .. } if plan.banner.is_empty() => {}
             Pace::Hold | Pace::Save { .. } => {}
+            Pace::Wait { .. } | Pace::Later { .. } if !raw["scoutHint"].is_null() => {}
             _ => return None,
         }
         // Reject oversize text instead of clipping the amount or condition.
@@ -427,8 +432,10 @@ impl Hub {
                     Some((v, live)) => (Some(v), live),
                     None => (None, false),
                 };
+                let track_shop = advice && s.shop_timing.is_some();
                 drop(s);
                 if let Some(v) = view.as_mut() {
+                    scout::defer(&mut v.plan, hud.button.pressed(), hud.art.scout_token);
                     if v.detailed != detailed {
                         crate::post(&app, "coachDetailed", v.detailed);
                     }
@@ -449,7 +456,26 @@ impl Hub {
                                 || old.combat != v.combat
                         });
                         let mut report = advice && changed;
-                        let ok = match hud.present(&v, cursor) {
+                        // The shop layer is ready before the field, portraits
+                        // and pinned coach. A slow or failed later layer must
+                        // not change this probe's first paint into a reuse.
+                        let record_shop = |hud: &Windows| {
+                            if !track_shop || !hud.shop.visible() {
+                                return;
+                            }
+                            let shared = app.state::<crate::StateRef>();
+                            let mut current = state.lock().unwrap();
+                            if shared.live.load(std::sync::atomic::Ordering::SeqCst)
+                                && unsafe { GetForegroundWindow() == HWND(v.hwnd as _) }
+                            {
+                                if let Some(receipt) =
+                                    current.shop_receipt(serial, &v, hud.shop_paint, Instant::now())
+                                {
+                                    shared.log.event(serial, "shopPaint", receipt);
+                                }
+                            }
+                        };
+                        let ok = match hud.present_with_shop(&v, cursor, record_shop) {
                             Ok(true) => {
                                 // The next publication already signalled a repaint.
                                 // A new shop on this same surface should not tear
@@ -463,7 +489,7 @@ impl Hub {
                                         && current.view.same_surface(&v)
                                 };
                                 if !ok || !advice || hud.anchor.is_none() {
-                                    current.cues.stop_voice();
+                                    current.cues.stop_action();
                                 }
                                 if let Some(cue) = current.take_cue(
                                     serial,
@@ -505,7 +531,7 @@ impl Hub {
                                 // Leave the actual decision available for the next redraw.
                                 report = false;
                                 let mut current = state.lock().unwrap();
-                                current.cues.stop_voice();
+                                current.cues.stop_action();
                                 let waiting = current.fallback(&v, preview);
                                 drop(current);
                                 hud.recover_pin(waiting, cursor)
@@ -528,13 +554,18 @@ impl Hub {
                                 if let Some(receipt) = decision_receipt(&v, serial) {
                                     crate::post(&app, "decisionShown", receipt);
                                 }
+                                if let Some(receipt) =
+                                    scout::receipt(&v, hud.art.scout_token, serial)
+                                {
+                                    crate::post(&app, "scoutShown", receipt);
+                                }
                             }
                         }
                         ok
                     });
                 if !shown {
                     if visible {
-                        state.lock().unwrap().cues.stop_voice();
+                        state.lock().unwrap().cues.stop_action();
                         app.state::<crate::StateRef>().log.event(
                             serial,
                             "hud",
@@ -598,9 +629,13 @@ impl Hub {
             s.view.set_position(value);
         }
         s.fast = v["fast"] != false;
-        if !s.fast && s.roll.take().is_some() {
-            s.cues.invalidate();
-            s.view.plan.clear_actions();
+        if !s.fast {
+            s.shop_timing = None;
+            if s.roll.is_some() {
+                s.cues.invalidate();
+                s.forget_roll();
+                s.view.plan.clear_actions();
+            }
         }
         self.signal();
         resumed
@@ -642,13 +677,22 @@ impl Hub {
             self.signal();
             return;
         }
-        if s.board.as_ref() == Some(&tactics::Board::read(frame))
-            && !s.moved(&tactics::anchors(frame))
-        {
+        let board = tactics::Board::read(frame);
+        if s.board.as_ref() == Some(&board) && !s.moved(&tactics::anchors(frame)) {
             return;
         }
         s.serial = s.serial.wrapping_add(1);
         s.cues.invalidate();
+        // A newer shop beat this board to publication. Changed holdings may
+        // already include a merge, so even a watch badge could be obsolete.
+        s.retire_lost_pairs(&board);
+        if s.view.plan.pending_shop
+            || s.board
+                .as_ref()
+                .is_some_and(|old| old.field != board.field || old.bench != board.bench)
+        {
+            s.forget_roll();
+        }
         s.board = None;
         s.full_read = false;
         s.anchors.clear();
@@ -663,7 +707,18 @@ impl Hub {
     }
     // The WebView can be throttled under a fullscreen game. Until its first
     // plan arrives, the native strip can show facts from a valid board alone.
+    #[cfg(any(test, feature = "smoke"))]
     pub fn prime(&self, serial: u64, frame: &crate::reader::Frame, frost: Option<Frost>) -> u64 {
+        let mut s = self.state.lock().unwrap();
+        self.prime_locked(&mut s, serial, frame, frost)
+    }
+    fn prime_locked(
+        &self,
+        s: &mut State,
+        serial: u64,
+        frame: &crate::reader::Frame,
+        frost: Option<Frost>,
+    ) -> u64 {
         if !frame.matched
             || frame.replay
             || frame.scout
@@ -671,7 +726,6 @@ impl Hub {
             || frame.lineup_page.is_some()
             || frame.season_mismatch.is_some()
         {
-            let mut s = self.state.lock().unwrap();
             if s.serial == serial {
                 s.approved = None;
                 s.cues.invalidate();
@@ -694,7 +748,6 @@ impl Hub {
             }
             return serial;
         }
-        let mut s = self.state.lock().unwrap();
         if !s.enabled || s.serial != serial {
             return serial;
         }
@@ -720,11 +773,23 @@ impl Hub {
             && frame.strip.fully_read()
             && matches!(frame.strip.gold, Some(0..=999))
             && frame.strip.gold == frame.economy.gold;
+        s.scout_seconds = scout::seconds(frame, s.full_read);
+        if s.view
+            .plan
+            .scout_token
+            .is_some_and(|t| s.scout_seconds < t.required())
+        {
+            s.view.plan.scout_token = None;
+            s.view.plan.brief.insight.clear();
+            s.view.plan.brief.compare.clear();
+            self.signal();
+        }
         if s.board.as_ref().is_some_and(|old| *old != board)
             || !s.full_read
                 && (!s.view.plan.brief.insight.is_empty() || s.view.plan.pair_reserve.is_some())
         {
             s.serial = s.serial.wrapping_add(1);
+            s.retire_lost_pairs(&board);
             s.forget_roll();
             s.view.plan.clear_board();
             self.signal();
@@ -837,6 +902,7 @@ impl Hub {
             banner: String::new(),
             pending_shop: false,
             decision_token: v["decisionToken"].as_u64().filter(|t| *t > 0),
+            scout_token: None,
             transfer: v["transfer"] == true,
             watch: short(&v["watch"], 32),
             watch_ids: Vec::new(),
@@ -1045,7 +1111,15 @@ impl Hub {
             plan.show_offer(None, &s.view.strip);
         }
         if let Some(text) = s.checked_insight(&plan, v, db) {
-            plan.brief.insight = text.to_owned();
+            let hint = &v["scoutHint"];
+            if hint.is_null() {
+                plan.brief.insight = text.to_owned();
+            } else if let Some(token) = scout::checked(&s, &plan, hint, db, text) {
+                // The result never opens another question or consumes budget.
+                plan.scout_token = Some(token);
+                plan.brief.insight = text.to_owned();
+                plan.brief.compare = short(&hint["detail"], 70);
+            }
         }
         s.view.plan = plan;
         s.prepare_cue(v, db);
@@ -1076,6 +1150,46 @@ impl Hub {
         if s.focus_epoch != focus {
             return None;
         }
+        Self::publish_locked(&mut s, game, viewport, strip, combat, ttl);
+        self.signal();
+        Some(s.serial)
+    }
+    // Never wake the painter with new slots and the previous holdings. A
+    // merge may already have completed while another copy remains in store.
+    pub fn publish_board(
+        &self,
+        focus: u64,
+        game: (isize, u32),
+        viewport: Viewport,
+        frame: &crate::reader::Frame,
+        frost: Option<Frost>,
+        ttl: u64,
+    ) -> Option<u64> {
+        let mut s = self.state.lock().unwrap();
+        if s.focus_epoch != focus {
+            return None;
+        }
+        Self::publish_locked(
+            &mut s,
+            game,
+            viewport,
+            frame.strip.clone(),
+            frame.combat,
+            ttl,
+        );
+        let serial = s.serial;
+        let serial = self.prime_locked(&mut s, serial, frame, frost);
+        self.signal();
+        Some(serial)
+    }
+    fn publish_locked(
+        s: &mut State,
+        game: (isize, u32),
+        viewport: Viewport,
+        strip: Strip,
+        combat: bool,
+        ttl: u64,
+    ) {
         s.publication = s.publication.wrapping_add(1);
         // A fresh strip cannot validate a board after a gap in capture. Retire
         // the entire decision before waking the painter, even for the same shop.
@@ -1127,8 +1241,6 @@ impl Hub {
         s.until = s
             .enabled
             .then(|| Instant::now() + Duration::from_millis(ttl));
-        self.signal();
-        Some(s.serial)
     }
 }
 
@@ -1496,6 +1608,8 @@ mod paint;
 mod rolling;
 #[cfg(test)]
 mod rolling_checks;
+mod scout;
+mod shop_timing;
 #[cfg(test)]
 pub(crate) use rolling_checks::replay_merges;
 mod tactics;
@@ -1572,6 +1686,7 @@ impl Plan {
         self.banner.clear();
         self.pending_shop = false;
         self.decision_token = None;
+        self.scout_token = None;
         self.brief = Brief::default();
         self.step.clear();
         self.ai.clear();
@@ -1697,14 +1812,13 @@ fn decision_receipt(v: &View, serial: u64) -> Option<Value> {
 
 fn display_log(v: &View) -> Value {
     let p = &v.plan;
-    let mut at = Vec::new();
-    if !v.combat && !p.pending_shop && !p.suppress_markers {
-        for (i, key) in v.strip.ids.iter().enumerate() {
-            if let Some(t) = p.targets.iter().find(|t| Some(&t.id) == key.as_ref()) {
-                at.push(serde_json::json!({"slot":i+1,"id":t.id,"priority":t.priority,"recruit":t.recruit}));
-            }
-        }
-    }
+    let at = marked_slots(v)
+        .map(|(i, t)| {
+            serde_json::json!(
+                {"slot":i+1,"id":t.id,"priority":t.priority,"recruit":t.recruit}
+            )
+        })
+        .collect::<Vec<_>>();
     let action = [&p.ai, &p.step, &p.watch]
         .into_iter()
         .find(|v| !v.is_empty())
@@ -1720,17 +1834,19 @@ fn display_log(v: &View) -> Value {
     serde_json::json!({"shown":true,"ai":!p.ai.is_empty()||p.board_mark.is_some(),"action":action,"tactics":p.tactics,"afterBuy":after,
         "marked":at,"boardMark":p.board_mark,"progress":p.progress.as_ref().map(|m|m.value),"panel":p.progress.as_ref().is_some_and(|m|m.panel),"offer":p.focus.offer.as_ref().map(|o|serde_json::json!({"buy":o.buy,"mask":o.slots}))})
 }
+fn marked_slots(v: &View) -> impl Iterator<Item = (usize, &Target)> {
+    let enabled = !v.combat && !v.plan.pending_shop && !v.plan.suppress_markers;
+    v.strip.ids.iter().enumerate().filter_map(move |(i, k)| {
+        if !enabled {
+            return None;
+        }
+        let t = v.plan.targets.iter().find(|t| Some(&t.id) == k.as_ref())?;
+        Some((i, t))
+    })
+}
 fn marks(v: &View) -> Vec<Mark> {
-    if v.combat || v.plan.pending_shop || v.plan.suppress_markers {
-        return vec![];
-    }
-    v.strip
-        .ids
-        .iter()
-        .enumerate()
-        .filter_map(|(i, k)| {
-            let t = v.plan.targets.iter().find(|t| Some(&t.id) == k.as_ref())?;
-            Some(Mark {
+    marked_slots(v)
+        .map(|(i, t)| Mark {
                 center: v
                     .strip
                     .rail
@@ -1738,7 +1854,6 @@ fn marks(v: &View) -> Vec<Mark> {
                 color: if t.priority { PRIORITY } else { MINT },
                 priority: t.priority,
                 selected: matches!(&v.plan.board_mark,Some(crate::board_mark::BoardMark::Shop{id}) if id==&t.id),
-            })
         })
         .collect()
 }
@@ -1765,6 +1880,7 @@ struct Windows {
     button: control::Button,
     top: Layer,
     shop: Layer,
+    shop_paint: Option<Instant>,
     field: Layer,
     tip: Layer,
     hovered: Option<usize>,
@@ -1868,10 +1984,25 @@ impl Windows {
     // Ok(false) means the last captured surface is gone. Keep drawing errors
     // separate so a transient DIB failure can recover without a new game frame.
     fn present(&mut self, v: &View, cursor: Option<POINT>) -> anyhow::Result<bool> {
+        self.present_with_shop(v, cursor, |_| {})
+    }
+    fn present_with_shop(
+        &mut self,
+        v: &View,
+        cursor: Option<POINT>,
+        record_shop: impl FnOnce(&Self),
+    ) -> anyhow::Result<bool> {
         let Ok(origin) = Self::screen_origin(v) else {
             return Ok(false);
         };
-        self.at_pointer(v, origin, v.width as i32, v.height as i32, cursor)?;
+        self.draw_layers(
+            v,
+            origin,
+            v.width as i32,
+            v.height as i32,
+            cursor,
+            record_shop,
+        )?;
         // Loading icons and drawing a detailed plate can span an Alt+Tab.
         Ok(unsafe { GetForegroundWindow() == HWND(v.hwnd as _) })
     }
@@ -1879,6 +2010,7 @@ impl Windows {
     fn at(&mut self, v: &View, pos: POINT, w: i32, h: i32) -> anyhow::Result<()> {
         self.at_pointer(v, pos, w, h, None)
     }
+    #[cfg(any(test, feature = "smoke"))]
     fn at_pointer(
         &mut self,
         v: &View,
@@ -1887,10 +2019,22 @@ impl Windows {
         h: i32,
         cursor: Option<POINT>,
     ) -> anyhow::Result<()> {
+        self.draw_layers(v, pos, w, h, cursor, |_| {})
+    }
+    fn draw_layers(
+        &mut self,
+        v: &View,
+        pos: POINT,
+        w: i32,
+        h: i32,
+        cursor: Option<POINT>,
+        record_shop: impl FnOnce(&Self),
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(
             w >= 640 && h >= 360 && w as usize == v.width && h as usize == v.height,
             "等待新尺寸"
         );
+        self.shop_paint = None;
         let height = v.panel_height();
         let (x, y, scale, above) = glass::placement(w, h, v.position, height, v.zoom);
         // Mouse focus is visual only. The caption remains click-through.
@@ -1902,13 +2046,18 @@ impl Windows {
         // Windows can hide a layered window externally. A matching view
         // alone is not proof that the last pixels are still on screen.
         let restore = self.anchor.is_some() && !self.top.visible();
+        let restore_shop = !self.shop.visible() && marked_slots(v).next().is_some();
+        let restore_field = !v.combat && !v.plan.hints.is_empty() && !self.field.visible();
         if !focus_changed
             && !restore
+            && !restore_shop
+            && !restore_field
             && self
                 .last
                 .as_ref()
                 .is_some_and(|(old, x, y)| old == v && *x == pos.x && *y == pos.y)
         {
+            record_shop(self);
             return Ok(());
         }
         let f = (h / 63).clamp(13, 32);
@@ -1920,11 +2069,45 @@ impl Windows {
                 *x == pos.x && *y == pos.y && old.same_surface(v) && old.combat == v.combat
             })
             .map(|(old, ..)| old);
+        // Show the card before decoding item icons, unit portraits or text.
+        if restore_shop
+            || !prior.is_some_and(|old| {
+                old.strip == v.strip
+                    && old.plan.targets == v.plan.targets
+                    && old.plan.pending_shop == v.plan.pending_shop
+                    && old.plan.suppress_markers == v.plan.suppress_markers
+                    && old.plan.board_mark == v.plan.board_mark
+                    && old.combat == v.combat
+            })
+        {
+            let list = marks(v);
+            if list.is_empty() {
+                self.shop.hide();
+            } else if restore_shop
+                || !prior.is_some_and(|old| {
+                    shop_top(old, h, f) == shop_top(v, h, f) && marks(old) == list
+                })
+            {
+                // A gold change or unrelated roll can leave every painted badge unchanged.
+                let y = shop_top(v, h, f);
+                self.shop.update(
+                    pos.x + w / 5,
+                    pos.y + y,
+                    w * 7 / 10,
+                    shop_height(f),
+                    |canvas| paint_shop(canvas, w, f as f32, &list),
+                )?;
+                self.shop_paint = Some(Instant::now());
+            }
+        }
+        record_shop(self);
         // Shop bursts never repaint the larger transparent position layer.
         if v.combat || v.plan.hints.is_empty() {
             self.field.hide();
-        } else if !prior
-            .is_some_and(|old| old.plan.hints == v.plan.hints && old.plan.season == v.plan.season)
+        } else if restore_field
+            || !prior.is_some_and(|old| {
+                old.plan.hints == v.plan.hints && old.plan.season == v.plan.season
+            })
         {
             // A single carry or bench tag should only allocate a label-sized layer.
             let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
@@ -1977,6 +2160,7 @@ impl Windows {
                     && old.plan.heading == v.plan.heading
                     && old.plan.banner == v.plan.banner
                     && old.plan.brief.insight == v.plan.brief.insight
+                    && old.plan.scout_token == v.plan.scout_token
                     && (!v.detailed || old.plan.brief == v.plan.brief)
                     && old.plan.progress == v.plan.progress
                     && old.plan.cue == v.plan.cue
@@ -2041,31 +2225,6 @@ impl Windows {
                 self.button.hide();
                 self.anchor = None;
                 self.top.hide();
-            }
-        }
-        if !prior.is_some_and(|old| {
-            old.strip == v.strip
-                && old.plan.targets == v.plan.targets
-                && old.plan.pending_shop == v.plan.pending_shop
-                && old.plan.suppress_markers == v.plan.suppress_markers
-                && old.plan.board_mark == v.plan.board_mark
-                && old.combat == v.combat
-        }) {
-            let list = marks(v);
-            if list.is_empty() {
-                self.shop.hide();
-            } else if !prior
-                .is_some_and(|old| shop_top(old, h, f) == shop_top(v, h, f) && marks(old) == list)
-            {
-                // A gold change or unrelated roll can leave every painted badge unchanged.
-                let y = shop_top(v, h, f);
-                self.shop.update(
-                    pos.x + w / 5,
-                    pos.y + y,
-                    w * 7 / 10,
-                    shop_height(f),
-                    |canvas| paint_shop(canvas, w, f as f32, &list),
-                )?;
             }
         }
         self.last = Some((v.clone(), pos.x, pos.y));

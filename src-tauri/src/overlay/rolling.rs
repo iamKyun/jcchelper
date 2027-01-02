@@ -144,6 +144,26 @@ impl Window {
 }
 
 impl State {
+    // A watch list can outlive a spend window (e.g. fast reading is off).
+    // If the old pair is no longer verifiable, retire its extra shop copies
+    // until the new board is planned. This is not a purchase/merge receipt.
+    pub(super) fn retire_lost_pairs(&mut self, fresh: &super::tactics::Board) {
+        let Some(old) = &self.board else { return };
+        if old.field == fresh.field && old.bench == fresh.bench {
+            return;
+        }
+        let plan = &mut self.view.plan;
+        let count = plan.targets.len();
+        plan.targets
+            .retain(|t| old.merge(&t.id).is_none() || fresh.merge(&t.id).is_some());
+        if plan.targets.len() != count {
+            plan.watch_ids
+                .retain(|id| plan.targets.iter().any(|t| t.id == *id));
+            // Free-form watch text may still mention the retired card.
+            plan.watch.clear();
+        }
+    }
+
     pub(super) fn forget_roll(&mut self) {
         if self.roll.take().is_some() {
             self.view.plan.watch.clear();

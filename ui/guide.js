@@ -196,7 +196,7 @@ const Guide=(()=>{
     const commentary=SeasonBook.guide(db,c);
     const team=Coach.current()?.r;
     const currentPhase=commentary&&Coach.inGame()&&Coach.matchReady()&&!auto.roundHeld&&
-      team?.c.compId===c.compId&&!team.required.length?SeasonBook.guidePhase(b.round):'';
+      team?.c.compId===c.compId&&team.required?.length===0?SeasonBook.guidePhase(b.round):'';
     const active=playing?Coach.current():null;
     const routeKey=active?JSON.stringify([active.play.adjustment,active.play.adapt?.seek,active.play.tempo.roll,active.route.target,active.route.focus,!!active.play.tempo.purchase]):'';
     const saved=Roster.source(c);

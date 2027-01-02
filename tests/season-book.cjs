@@ -49,3 +49,4 @@ assert.notEqual(book.key('运营参考','','甲','https://a','19.2d'),book.key('
   assert.deepEqual(['1-2','2-7','3-1','4-1','10-7','','2-0','03-2','7-8','11-1'].map(book.guidePhase),
     ['early','early','mid','late','late','','','','','']);
 }
+require('./guide-review.cjs');

@@ -142,6 +142,13 @@ impl Channel {
         self.cancel(|cue, p| p == Priority::Match && matches!(cue, Cue::Recorded(_)));
     }
 
+    fn discard_match_effect(&mut self) {
+        // A stalled device must not start a retired prompt. Short effects
+        // which have already begun finish normally, without an audible cut.
+        self.pending
+            .take_if(|(_, cue, p)| *p == Priority::Match && !matches!(cue, Cue::Recorded(_)));
+    }
+
     // The device thread owns PlaySound. Replacing a clip also stops the
     // previous one, so a late cancellation can never silence the new cue.
     fn next(&mut self, now: Instant) -> Option<Playback> {
@@ -230,6 +237,10 @@ pub fn stop_recognition_effect() {
 
 pub fn stop_match_voice() {
     update(Channel::stop_match_voice);
+}
+
+pub fn discard_match_effect() {
+    update(Channel::discard_match_effect);
 }
 
 #[cfg(test)]
@@ -376,6 +387,32 @@ mod tests {
             assert_eq!(ch.next(t), Some(Playback::Play(cue)));
             ch.stop_recognition_effect();
             assert_eq!(ch.next(t), None);
+        }
+    }
+
+    #[test]
+    fn withdrawing_a_pending_effect_spares_started_sounds_and_other_channels() {
+        let t = Instant::now();
+        let mut ch = Channel::default();
+        ch.queue(t, Cue::Buy, Priority::Match);
+        ch.discard_match_effect();
+        assert_eq!(ch.next(t), None);
+        ch.queue(t, Cue::Hold, Priority::Match);
+        assert_eq!(ch.next(t), Some(Playback::Play(Cue::Hold)));
+        ch.discard_match_effect();
+        assert_eq!(ch.next(t), None);
+        assert!(ch.active.is_some());
+        let line = Cue::Recorded(crate::voice::clips(&[("buy", Cue::Tap.bytes())])[0]);
+        for (cue, p) in [
+            (Cue::Buy, Priority::Preview),
+            (Cue::Tap, Priority::Button),
+            (Cue::SaluteVoice, Priority::Character),
+            (line, Priority::Match),
+        ] {
+            let mut ch = Channel::default();
+            ch.queue(t, cue, p);
+            ch.discard_match_effect();
+            assert_eq!(ch.next(t), Some(Playback::Play(cue)));
         }
     }
 

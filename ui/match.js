@@ -1,6 +1,25 @@
 'use strict';
 // Only the live, current recommendation owns this panel. Browsing another guide never changes it.
 const Match=(()=>{
+  // A hidden tab, a clipped card or the panel behind a modal is not a view.
+  let scoutView;
+  function acknowledgeScout(){
+    if(document.visibilityState!=='visible'||!document.hasFocus()||tab!=='live'||dialog.open||Settings.visible()||Coach.refreshing())return;
+    const title=$('#matchPanel [data-scout]');
+    if(!title)return;
+    const rect=title.getBoundingClientRect();
+    if(rect.height>0&&title.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)))
+      Coach.scoutVisible(+title.dataset.scout);
+  }
+  function scoutNote(q){
+    if(!q)return '';
+    const respond=(action,glyph,caption)=>Actions.button('class="text" data-coach="'+action+
+      '" data-id="'+q.token+'"',glyph,caption,null,caption);
+    return '<section class="matchPivot" aria-label="本局侦察"><div><b data-scout="'+q.token+'">'+
+      esc(q.title)+'</b><p>'+esc(q.detail)+'</p></div><div class="teamReplies">'+
+      respond('muteScout','moon','本局不再提醒')+
+      respond('dismissScout','check',q.returned?'知道了':'这次跳过')+'</div></section>';
+  }
   function directions(plan){
     const {b,rows}=plan;
     if(b.lock||rows.length<2)return '';
@@ -289,17 +308,28 @@ const Match=(()=>{
     const html='<div class="matchHeader"><small>'+esc([b.round,phase].filter(Boolean).join(' · '))+'</small>'+
       progress+'</div>'+
       (plan.play.preference?'<details class="matchMemory"><summary>'+icon('book')+'教练记忆</summary><p>'+esc(plan.play.preference)+'</p></details>':'')+
-      (choosing?hexes(plan):b.draft?loadout(plan.play,true):decision(plan)+(tactics.childElementCount?tactics.outerHTML:'')+moves(plan)+synergy(plan)+directions(plan)+
+      (choosing?hexes(plan):b.draft?loadout(plan.play,true):decision(plan)+scoutNote(plan.scout)+(tactics.childElementCount?tactics.outerHTML:'')+moves(plan)+synergy(plan)+directions(plan)+
         '<div class="matchTools">'+(plan.quest?.dynamic||sea&&(!plan.quest.ready||plan.play.transfer)?'':tracking(plan))+loadout(plan.play,false)+deployment(plan)+'</div>');
     container.classList.toggle('refreshing',Coach.refreshing());
     const markShown=()=>{
       if(plan.choice&&!Coach.refreshing()&&container.querySelector('.teamReplies'))Coach.choiceVisible(plan.choice.token);
+      if(plan.scout)requestAnimationFrame(acknowledgeScout);
     };
     if(container._view===html){markShown();bindLookup(container,plan);return;}
     const open=new Set([...container.querySelectorAll('details[data-play][open]')].map(el=>el.dataset.play));
     const focus=container.contains(document.activeElement)?document.activeElement:null;
     container._view=html;
     container.innerHTML=html;
+    scoutView?.disconnect();
+    const scoutTitle=container.querySelector('[data-scout]');
+    if(scoutTitle){
+      if(!scoutView){
+        scoutView=new IntersectionObserver(acknowledgeScout,{threshold:.8});
+        document.addEventListener('visibilitychange',acknowledgeScout);
+        window.addEventListener('focus',acknowledgeScout);
+      }
+      scoutView.observe(scoutTitle);
+    }
     for(const el of container.querySelectorAll('details[data-play]')){
       if(open.has(el.dataset.play))el.open=true;
       if(focus?.parentElement?.dataset.play===el.dataset.play)el.querySelector('summary')?.focus({preventScroll:true});
@@ -308,6 +338,8 @@ const Match=(()=>{
     markShown();
     if(plan.choice&&focus?.dataset.token===String(plan.choice.token)&&focus.closest('.teamReplies'))
       container.querySelector('.teamReplies [data-do="'+focus.dataset.do+'"]')?.focus({preventScroll:true});
+    if(plan.scout&&focus?.dataset.id===String(plan.scout.token)&&focus.closest('.teamReplies'))
+      container.querySelector('.teamReplies [data-coach="'+focus.dataset.coach+'"]')?.focus({preventScroll:true});
     if(focus?.dataset.coach==='trackSmeech')container.querySelector('[data-coach=trackSmeech]')?.focus({preventScroll:true});
     if(focus?.dataset.coach==='trackTrait'){
       const match=[...container.querySelectorAll('[data-coach=trackTrait]')].find(el=>el.dataset.id===focus.dataset.id);

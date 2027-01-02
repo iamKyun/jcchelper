@@ -243,12 +243,19 @@ impl Log {
             }
         }
         self.emit(&s,"board",json!({"round":round,"combat":f.combat,"rolling":rolling,"level":e.level,"gold":e.gold,"hp":e.hp,
-            "levelHeld":e.level_held,"xp":e.xp,"pieces":pieces,"items":f.items,"traits":f.traits,"shop":f.strip.ids,"missions":f.missions,"choices":f.choices,
+            "levelHeld":e.level_held,"xp":e.xp,"pieces":pieces,"items":f.items,"traits":f.traits,"shop":f.strip.ids,"empty":f.strip.empty,"missions":f.missions,"choices":f.choices,
             "picked":f.picked,"augmentIcons":f.augment_icons,"streak":f.streak,"events":f.events,"uncertain":uncertain,"missing":missing,"inferred":f.inferred,"readMs":ms}));
     }
-    pub fn shop(&self, strip: &Strip, serial: u64, ms: u128) {
+    pub fn shop(
+        &self,
+        strip: &Strip,
+        serial: u64,
+        ms: u128,
+        watch_mask: Option<u8>,
+        supplement_ms: Option<u128>,
+    ) -> bool {
         if !self.enabled() {
-            return;
+            return false;
         }
         let mut s = self.current.lock().unwrap();
         if s.active && s.serial.is_some() {
@@ -256,9 +263,11 @@ impl Log {
             self.emit(
                 &s,
                 "shop",
-                json!({"slots":strip.ids,"gold":strip.gold,"readMs":ms}),
+                json!({"slots":strip.ids,"empty":strip.empty,"gold":strip.gold,"readMs":ms,"watchMask":watch_mask,"supplementMs":supplement_ms}),
             );
+            return true;
         }
+        false
     }
     pub fn event(&self, serial: u64, kind: &'static str, data: Value) {
         if !self.enabled() {
@@ -579,6 +588,11 @@ impl Writer {
             if let Some(obj) = key.as_object_mut() {
                 obj.remove("readMs");
                 obj.remove("observedChange");
+                if e.kind == "shop" {
+                    // A return to the same five IDs after a full read is a new
+                    // observation. Its native receipt references this serial.
+                    obj.insert("serial".into(), json!(e.serial));
+                }
             }
             if e.kind == "board" {
                 if let Some(pieces) = key["pieces"].as_array_mut() {
@@ -694,6 +708,50 @@ mod tests {
         Ok(lines)
     }
     #[test]
+    fn shop_receipts_require_the_same_live_observation() -> io::Result<()> {
+        let (log, rx) = isolated();
+        let mut f = board();
+        f.strip.empty[1] = true;
+        let db = json!({"set":19,"version":"19.2d"});
+        assert!(!log.shop(&f.strip, 1, 8, None, None));
+        log.frame(&f, 2, 60, false, &db);
+        assert!(log.shop(&f.strip, 3, 10, Some(5), None));
+        assert!(log.shop(&f.strip, 3, 11, Some(5), None));
+        assert!(log.shop(&f.strip, 4, 12, Some(5), Some(122)));
+        log.event(3, "shopPaint", json!("private_outdated"));
+        log.event(
+            4,
+            "shopPaint",
+            json!({"mask":5,"paintMs":21,"reused":false}),
+        );
+        log.gap("background");
+        log.event(4, "shopPaint", json!("private_after_gap"));
+        let d = tempfile::tempdir()?;
+        let rows = drain(&rx, d.path())?;
+        let shops: Vec<_> = rows.iter().filter(|row| row["kind"] == "shop").collect();
+        assert_eq!(shops.len(), 2);
+        assert_eq!(
+            shops[0]["data"]["empty"],
+            json!([false, true, false, false, false])
+        );
+        assert_eq!(shops[0]["data"]["watchMask"], 5);
+        assert_eq!(shops[0]["data"].get("supplementMs"), Some(&Value::Null));
+        assert_eq!(shops[1]["data"]["supplementMs"], 122);
+        assert_eq!(shops[1]["serial"], 4);
+        let paints: Vec<_> = rows
+            .iter()
+            .filter(|row| row["kind"] == "shopPaint")
+            .collect();
+        assert_eq!(paints.len(), 1);
+        assert_eq!(paints[0]["serial"], 4);
+        assert_eq!(
+            paints[0]["data"],
+            json!({"mask":5,"paintMs":21,"reused":false})
+        );
+        Ok(())
+    }
+
+    #[test]
     fn only_own_board_and_current_actions() -> io::Result<()> {
         let (log, rx) = isolated();
         let db = json!({"set":19,"version":"19.2d"});
@@ -735,12 +793,12 @@ mod tests {
         f.pieces[1].slot = None;
         f.economy.level_held = true;
         log.frame(&f, 4, 30, false, &db);
-        log.shop(&f.strip, 5, 1);
-        log.shop(&f.strip, 5, 2);
+        assert!(log.shop(&f.strip, 5, 1, Some(4), None));
+        assert!(log.shop(&f.strip, 5, 2, Some(4), None));
         log.reply(game,Some(3),&json!({"request":7,"text":"先留钱，不刷新\nhttps://private_key","ms":321,"calls":1,"tools":["read_board","mark_board"],"review":{"marker":"model","unknown":"private_config"},"mark":{"kind":"position","id":"4561","row":3,"col":2}}));
         log.outcome(&json!({"request":7,"status":"stale"}));
         log.gap("background");
-        log.shop(&f.strip, 5, 2);
+        assert!(!log.shop(&f.strip, 5, 2, Some(4), None));
         log.event(5, "hud", json!("private_stale"));
         f.scout = true;
         log.frame(&f, 6, 30, false, &db);

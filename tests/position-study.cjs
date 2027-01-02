@@ -50,7 +50,7 @@ const at=(r,col)=>r.original.col===col?r.original:r.options.find(p=>p.col===col)
   const original=setup();
   for(const patch of [{session:2},{round:'6-2'},{round:''},{phase:'combat'},{manual:true},
     {preview:true},{fromPaste:true},{replay:true},{roundHeld:true},{held:true},{draft:true},
-    {rolling:true},{pendingBuy:true},{shopComplete:false},{seconds:5},{seconds:null},{seconds:NaN},
+    {source:'replay'},{source:'paste'},{rolling:true},{pendingBuy:true},{shopComplete:false},{seconds:5},{seconds:null},{seconds:NaN},
     {requiredSeconds:0},{requiredSeconds:null},{mover:'999'},{mover:'101'},{guards:['101']},
     {layout:4},{nowMs:1001},{nowMs:499},{maxAgeMs:NaN},{maxAgeMs:null},
     {reserved:[{row:0,col:7}]},{goal:'guess'}]){
@@ -174,34 +174,37 @@ function season(path){
   const db=JSON.parse(fs.readFileSync(path,'utf8').replace(/^\uFEFF/,''));
   assert.equal(db.set,19);
   assert.equal(db.version,'19.2d');
-  const find=name=>{
-    const c=db.comps.find(row=>row.name===name);
-    assert.ok(c,'Missing public composition '+name);
-    const playable=c.heroes.filter(h=>!h.heroType);
-    assert.equal(playable.length,9);
-    const side=team(playable.find(h=>h.isCarry).heroId,playable.map(h=>piece(h.heroId,...h.position.split(',').map(Number))));
-    const id=hero=>{
-      const unit=playable.find(h=>h.heroName===hero);
-      assert.ok(unit,'Missing public unit '+hero);
-      return unit.heroId;
-    };
-    return {side,id};
+  const {study}=require('./scout-position.cjs');
+  // Public guide titles and lineup IDs differ across providers. Only use
+  // validated S19 roles and nine distinct, explicitly positioned units.
+  const find=(carry,fronts)=>{
+    for(const c of db.comps){
+      const roster=c.heroes.filter(h=>!h.heroType);
+      if(roster.length!==9||!roster.every(h=>/^[1-4],[1-7]$/.test(h.position))||
+        new Set(roster.map(h=>h.position)).size!==9||!roster.some(h=>h.heroId===carry&&h.isCarry))continue;
+      const front=fronts.find(id=>roster.some(h=>h.heroId===id&&h.position.startsWith('1,')));
+      if(front)return {name:c.name,front,carry,units:roster.map(h=>piece(h.heroId,...h.position.split(',').map(Number)))};
+    }
+    assert.fail('Missing positioned S19 guide for carry '+carry);
   };
-  for(const [name,front] of [['爵士金克丝','希瓦娜'],['泽丽95','蒙多医生'],['摇滚VN','洛克']]){
-    const a=find(name),b=find('五杀摇滚');
-    const sample=setup();
-    sample.own=a.side;
-    sample.enemy={...sample.enemy,...b.side,atMs:500};
-    sample.mover=a.id(front);
-    sample.guards=[];
-    byId(sample.enemy,b.id('纳尔')).col=2;
+  // Move a neighbor only if the column under test is occupied. These are
+  // deliberately varied arrangements, not claims about actual play.
+  function setCol(team,id,col){
+    const unit=byId(team,id);
+    const other=team.units.find(p=>p.row===unit.row&&p.col===col);
+    if(other)other.col=unit.col;
+    unit.col=col;
+  }
+  for(const [carry,fronts] of [['4557',['4562']],['5567',['5553']],['4564',['4560','5561']]]){
+    const own=find(carry,fronts),enemy=find('4558',['4569']),sample=study(),name=own.name+' vs '+enemy.name;
     const arrangements=[];
     for(const [yorick,kayle] of [[3,7],[7,7],[7,1]]){
-      byId(sample.enemy,b.id('约里克')).col=yorick;
-      byId(sample.enemy,b.id('凯尔')).col=kayle;
-      const report=compare(sample);
+      setCol(enemy,enemy.front,yorick);
+      setCol(enemy,enemy.carry,kayle);
+      const current=sample({own,enemy,mover:own.front,guards:[]});
+      const report=compare(current);
       assert.ok(report,name);
-      if(arrangements.length)assert.equal(stillCurrent(arrangements.at(-1),sample),false);
+      if(arrangements.length)assert.equal(stillCurrent(arrangements.at(-1),current),false);
       arrangements.push(report);
     }
     const [middle,right,left]=arrangements;
@@ -210,10 +213,10 @@ function season(path){
     assert.deepEqual(cells(right),cells(left));
     assert.equal(middle.original.direct,right.original.direct);
     const blockers=r=>[r.original,...r.options].filter(x=>x.corridor.some(p=>
-      p.side==='enemy'&&p.id===b.id('约里克'))).map(x=>x.col).sort((a,b)=>a-b);
+      p.side==='enemy'&&p.id===enemy.front)).map(x=>x.col).sort((a,b)=>a-b);
     assert.notDeepEqual(blockers(middle),blockers(right),name);
     assert.notDeepEqual(cells(right).map(c=>at(right,c).direct),cells(left).map(c=>at(left,c).direct));
-    console.log('PASS • '+name+' vs 五杀摇滚 · 约里克落在最短走线上对应的己方起列 '+
+    console.log('PASS • '+name+' · 约里克落在最短走线上对应的己方起列 '+
       JSON.stringify(blockers(middle))+' → '+JSON.stringify(blockers(right))+
       ' · 凯尔换边前后原位六边格距离 '+right.original.direct+' → '+left.original.direct);
   }

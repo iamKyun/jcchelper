@@ -158,6 +158,10 @@ cargo test --release --locked --offline --manifest-path src-tauri/Cargo.toml rea
 
 **商店与合星**　常规 Rust 测试包含 `overlay::rolling_checks` 和 `reader::tracking::tests`，分别核对停手线、重复来牌与买后直接合星。在配齐原生 PC 样本及简体中文 OCR 后运行 `cargo test --release --locked --manifest-path src-tauri/Cargo.toml reader::shop::tests::native_slots_and_async_names -- --ignored --nocapture`。该项只测离线卡槽、缺字补读与过期丢弃，不能代替实战显示延迟。
 
+**商店快读和本机绘制**　用 `python tools/vision/test_shop_timing.py` 检查重复格、换店、补字、图像复用和过期回执。用 `python tools/vision/shop_timing.py --records 单局.jsonl --budget-ms 100` 汇总启用诊断时保存的本机记录。100 毫秒只作示例，实战是否在下次刷新前提醒仍需独立的录像标注。
+
+**侦察与复盘**　用 `node tests/scouting.cjs` 检查自愿切盘、无效回合、备战倒计时和未知身份。`node tests/position-study.cjs 路径/library.json` 使用本机资料验证六边格、换边与挡路，几何结果不表示实际胜负。用 `node tests/decision.cjs` 和 `node tests/review-settlement.cjs` 验证两种运营目标的花费、反馈和名次补录。
+
 **商店基准与回合评分**　在相同样本目录用 `cargo test --release --locked --manifest-path src-tauri/Cargo.toml reader::shop::benchmark::pc_probe_latency -- --ignored --nocapture --test-threads=1`。比较有无预热卡名模型、冷缓存、同店复读和强制整盘。静帧重复次数只用于测耗时，还要查看缺格、错格和金币。单个局部遮挡样本由内存模拟。
 
 `python -B tools/vision/event_report.py --rounds` 运行三个不计时的合成决定。实录对照用 `--records .work/events.json --out .work/scores.json`，清单示例见[事件评分脚本](../tools/vision/event_report.py)。同局每个机会只算一次，提前标好允许的动作与可见时间窗，分开填写不同版本的实际观测。无观测填空数组，允许动作填空数组表示应保持安静，填 `null` 表示证据不足。同一来源、模式、对局、版本下，同一毫秒的同一观察动作只能归到一个机会。`timely_rate` 统计按时给出正确动作的机会，`clean_rate` 还要求这次机会没有错报、提前报或重复确认。按时纠正过的错格仍会计入误导。两项均用应提醒的机会作分母，无分母则留空。清单不接收玩家名称、截图或原始日志。

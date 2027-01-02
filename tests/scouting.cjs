@@ -169,3 +169,123 @@ const q={session:1,round:'4-2',target:1,opponent:2,card:'101',seconds:12,
   }
   console.log('PASS • wrong board, unreadable card, elapsed round, target change or refusal all end a question');
 }
+
+{
+  const Scout=require('../ui/scout'),{turn,db}=require('./rounds.cjs');
+  const labels=Object.fromEntries(db.heroes.map(h=>[h.id,h]));
+  const quiet=patch=>turn('buy',{shopComplete:true,shop:[],bench:[],gold:50,hp:69,timer:21,...patch});
+  const options={live:true,enabled:true,seconds:12};
+  const plan=quiet(),snapshot=JSON.stringify(plan);
+  const candidate=Scout.proposed(plan,options);
+  assert.equal(candidate.id,'4558');
+  assert.equal(candidate.alt,'4569');
+  assert.equal(candidate.ready,true);
+  assert.equal(plan.hud.pace.kind,'wait');
+  const unlocked={...plan,b:{...plan.b,lock:''}};
+  assert.equal(Scout.proposed(unlocked,options),null);
+  assert.ok(Scout.proposed(unlocked,{...options,fixed:true}));
+  assert.ok(Scout.proposed({...unlocked,b:{...unlocked.b,main:plan.r.c.compId}},options));
+  const cheap=quiet();
+  const leader={...cheap.route.plan.lead,heroStarNum:3,price:2};
+  cheap.route.plan.lead=leader;
+  cheap.route.plan.focus=leader;
+  cheap.route.plan.byId.get(leader.heroId).copies=3;
+  cheap.b.pieces[0][2]=2;
+  const chase=Scout.proposed(cheap,options);
+  assert.match(Scout.text(chase,labels).title,/三星凯尔/);
+  for(const star of [2,3]){
+    const tracker=Scout.tracker();
+    tracker.visible(tracker.update(chase).token);
+    tracker.observe({observed:chase.round,atMs:1000,stars:[{id:chase.id,star}]});
+    const read=tracker.update(chase,1050);
+    assert.equal(read.star,star);
+    assert.match(Scout.text(read,labels).title,star===3?/见到三星凯尔，先靠约里克过渡/:/见到两星凯尔，先按原计划/);
+    assert.ok(tracker.active(read.token,6049));
+    assert.equal(tracker.active(read.token,6050),false);
+    assert.equal(tracker.update(chase,6050),null);
+  }
+  assert.match(Scout.text(candidate,labels).title,/两星凯尔/);
+  assert.match(Scout.text(candidate,labels).title,/看对手后排/);
+  assert.match(Scout.text(candidate,labels).detail,/先靠约里克过渡/);
+  const long=Scout.text({...candidate,returned:true,star:2,ready:false},{
+    [candidate.id]:{name:'测试弈子甲'},[candidate.alt]:{name:'测试弈子乙'}});
+  assert.ok(long.title.length>18&&long.compact.length<=18);
+  assert.match(long.compact,/对手两星测试弈子甲，先补测试弈子乙/);
+  assert.match(long.detail,/先补测试弈子乙到两星/);
+  for(const patch of [{manual:true},{priority:true},{enabled:false},{live:false},{seconds:11},
+    {seconds:null},{seconds:91},{seconds:12.1}]){
+    assert.equal(Scout.proposed(plan,{...options,...patch}),null);
+  }
+  for(const patch of [{hp:35},{gold:39},{hp:50,streak:-3},{gold:undefined},{shopComplete:false},
+    {shop:['4558']},{shop:['4569']},{rolling:true},{draft:true},{combat:true},{round:'4-4'},
+    {round:'2-3'},{round:''},{history:[{round:'4-1',hp:81}]},{bench:[['4558',1,2]]},
+    {pieces:plan.b.pieces.slice(1)},{pieces:plan.b.pieces.slice(0,1)},
+    {pieces:plan.b.pieces.map(([id,slot,star,x,y,confidence])=>[id,slot,star,x,y,id==='4558'?81:confidence])}]){
+    assert.equal(Scout.proposed(quiet(patch),options),null,JSON.stringify(patch));
+  }
+  for(const patch of [{swap:{}},{choice:{}},{quest:{ready:false}},{play:{...plan.play,transfer:{}}},
+    {play:{...plan.play,equip:'给装备'}},{play:{...plan.play,tempo:{roll:{stopped:true}}}},
+    {b:{...plan.b,choices:['123']}},{b:{...plan.b,funds:{protect:80}}},{b:{...plan.b,funds:{checking:true}}}]){
+    assert.equal(Scout.proposed({...plan,...patch},options),null);
+  }
+  const p={name:'4558',star:2,x:380,y:500,confidence:97,feature:[1,2,3],preview:'private'};
+  const enemy={match:true,width:2560,height:1440,round:'4-2',scout:true,units:['4558'],pieces:[p],player:'private',rank:1};
+  const cells=require('../ui/scout-cells').tracker();
+  cells.reset(1);
+  const see=f=>cells.observe(db,f,{session:1,layout:'2560x1440',round:enemy.round,atMs:123});
+  const delayed=Scout.tracker();
+  delayed.visible(delayed.update(candidate).token);
+  delayed.observe(see(enemy));
+  assert.equal(delayed.update(candidate,5200).star,0,'old observations cannot justify a change');
+  for(const patch of [{scout:false},{match:false},{round:'4-3'},{roundHeld:true},{held:true},
+    {fromPaste:true},{replay:true},{manual:true},{combat:true},{seasonMismatch:25},
+    {units:[]},{pieces:[p,p]},{pieces:[{...p,name:'4569'}]},{pieces:[{...p,confidence:81}]},
+    {pieces:[{...p,slot:2}]},{pieces:[{...p,star:0}]}]){
+    const ask=Scout.tracker();
+    const {token}=ask.update(candidate);
+    assert.ok(ask.visible(token));
+    ask.observe(see({...enemy,...patch}));
+    const result=ask.update(candidate);
+    assert.equal(result.star,0);
+    assert.match(Scout.text(result,labels).title,/没看清凯尔/);
+  }
+  const ask=Scout.tracker();
+  const hidden=ask.update(candidate);
+  ask.observe(see(enemy));
+  assert.equal(ask.visible(hidden.token),false);
+  const prompt=ask.update(candidate);
+  assert.ok(!prompt.returned&&ask.visible(prompt.token));
+  assert.equal(ask.visible(prompt.token),false,'native and desktop share a single acknowledgement');
+  for(let i=0;i<5;i++)ask.observe(see(enemy));
+  const result=ask.update(Scout.proposed(plan,{...options,returning:ask.returning,seconds:7}),1500);
+  assert.equal(Scout.proposed(plan,{...options,returning:ask.returning,seconds:4}),null);
+  assert.ok(result.returned);
+  assert.equal(result.star,2);
+  assert.match(Scout.text(result,labels).title,/见到两星凯尔，先靠约里克过渡/);
+  assert.doesNotMatch(JSON.stringify(result),/rank|private|preview|copies|feature|player/);
+  assert.equal(ask.dismiss(prompt.token,true),false);
+  assert.equal(ask.dismiss(result.token),true);
+  assert.equal(ask.update(candidate),null);
+  assert.equal(JSON.stringify(plan),snapshot,'no mutation of shopping, lineup lock or AI inputs');
+  const another=(round,id='4569')=>({...candidate,key:round+id,round,id});
+  assert.equal(ask.update(another('4-3')),null);
+  assert.equal(ask.update(another('5-2','4558')),null,'an ignored card cannot recur after a stage change');
+  const second=ask.update(another('5-2'));
+  assert.ok(ask.visible(second.token));
+  ask.clear();
+  assert.equal(ask.update(another('6-2','4560')),null,'at most two shown questions per game');
+  ask.reset();
+  const first=ask.update(candidate);
+  assert.ok(first.token!==prompt.token&&ask.dismiss(first.token,true));
+  assert.equal(ask.update(another('5-2')),null);
+  ask.reset();
+  const muted=ask.update(candidate);
+  ask.mute();
+  assert.equal(ask.update(another('5-2')),null);
+  assert.equal(ask.visible(muted.token),false);
+  console.log('PASS • quiet live scouting, shared display budget, local positive-only result and game-long mute');
+}
+require('./scout-cells.cjs');
+require('./scout-live.cjs');
+require('./scout-position.cjs');
+require('./scout-replay.cjs');
