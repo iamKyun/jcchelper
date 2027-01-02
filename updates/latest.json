@@ -1,37 +1,37 @@
 {
   "draft": false,
   "prerelease": false,
-  "tag_name": "v1.4.3",
-  "html_url": "https://github.com/iamKyun/Golden-Spatula-Buddy/releases/tag/v1.4.3",
-  "body": "## 局内提示和识别\n\n- 修复 AI 置顶拖快后停在半路、短暂丢帧时闪烁或消失的问题。核对新画面时，保留柯基和窗口位置，撤下过期操作。按住柯基或抓手拖动，松手保存位置。\n- 商店的金翼皇冠和蓝钻换成了更醒目的专用图标。尖角对准卡槽，只有带「买」字的牌才是本轮购买建议。\n- 小字号、金色卡面和偏移的商店更容易读到完整卡名。切换分辨率或卡名被裁掉时，撤下旧提示。金币特效经过时，减少多读或少读一位的情况。\n- S19 的 94 名弈子里，身份模型现在能辅助辨认场上和备战席的 60 名。拖牌重叠、小小英雄遮挡或模型判断冲突时，暂时保留待确认，避免提示换错人。五个模型随应用更新。\n\n## 复盘、选阵和装备\n\n- 结算画面先出现按钮、后显示名次时，会继续核对同一局的名次。复盘里可以补录和更正名次，前四率随之更新。未知名次不计入统计。\n- 自动选阵在前期更看重主力能用的装备，中后期更看重已上场的星级。备战席的低费单卡影响更小，手动锁阵和固定主玩仍然优先。\n- 选秀时说明拿哪个散件、能合什么、合好给谁。分装按实际件数计算，浮层只标出已核对的装备交接。\n- 保存个人阵容时遇到文件被短暂占用会自动重试。如果其他程序已经修改了阵容，会保留这些改动并提醒你重新核对。\n\n## 更新和下载\n\n- 「设置 → 关于」可以选择下载源。自动模式先直连 GitHub，失败后再尝试加速站。下载可以取消，手动选源后只用所选线路。\n- [备用下载页](https://github.com/iamKyun/Golden-Spatula-Buddy/blob/main/updates/README.md)提供安装版、便携版和 SHA-256 校验值。GitHub 版本接口暂时不可用时，应用还会查询本仓库的备用清单。\n- 应用许可调整为 MITNC-1.0。内置模型和第三方组件保留各自的许可。",
+  "tag_name": "v1.4.4",
+  "html_url": "https://github.com/iamKyun/Golden-Spatula-Buddy/releases/tag/v1.4.4",
+  "body": "## DataTFT 运营攻略\n\n- 在「阵容库」点「攻略」，可以一起看核心思路、开局条件、前中后期打法和站位。也可以到「设置 → AI 教练 → 赛季资料 → DataTFT 攻略」按关键词查找。\n- 对局时展开「本局助手 → 本阶段攻略」，直接看这回合该参考哪一段。实时 AI 会结合持牌、血量、强化和金币判断是否照做。比如攻略写着 4-2 启动，投资++ 还没攒够 80 金时，依然保留这笔钱。\n- 同一补丁下攻略有改动，知识库也会更新。当前阶段的参考内容变化时，旧建议和标记一起撤回。只更新攻略不会额外发起模型请求。\n\n## 备战侦察和商店提示\n\n- 开启自动侦察后，追主力还是补副核有分歧时，AI 置顶会趁备战空档提示看对手。你手动切盘再切回，教练按刚看清的星级给建议。每局最多提醒两次，可在「本局助手」跳过或关闭本局提醒。\n- 改善了金色单字牌和小字号的识别。换店后重新检查每格卡名，避免上一家商店的补读结果标到新牌上。\n\n## 一图流导入和复盘\n\n- 一张拼图里有多套阵容时，可以选出要导入的棋盘。看不清的格子会标问号，保存前可以手动补牌或撤回修改。\n- 同一回合里保前四和冲第一的花法不同时，复盘会列出两种选择、停手线和改判条件。也可以给建议标记「没看清」「没算到」「选错了」或「提醒晚了」，只保存在本机。\n- 增加了对中央显示名次、下方带退出按钮的结算画面的识别。仍没读到时，可以在复盘里补录名次。",
   "assets": [
     {
-      "name": "GoldenSpatulaBuddy-v1.4.3-Windows-x64-Setup.exe",
-      "size": 85191141,
+      "name": "GoldenSpatulaBuddy-v1.4.4-Windows-x64-Setup.exe",
+      "size": 85274390,
       "state": "uploaded",
-      "browser_download_url": "https://github.com/iamKyun/Golden-Spatula-Buddy/releases/download/v1.4.3/GoldenSpatulaBuddy-v1.4.3-Windows-x64-Setup.exe",
-      "digest": "sha256:d03e1ad1cb37957160262a0d4e8c8f37e8069da3e08c76327955605708b9ab51"
+      "browser_download_url": "https://github.com/iamKyun/Golden-Spatula-Buddy/releases/download/v1.4.4/GoldenSpatulaBuddy-v1.4.4-Windows-x64-Setup.exe",
+      "digest": "sha256:44de4ddd1da6e9c8bfdde1ec0550f2319b6a29b856354e6c1ae30643c05fbe27"
     },
     {
-      "name": "GoldenSpatulaBuddy-v1.4.3-Windows-x64-Setup.exe.sha256",
+      "name": "GoldenSpatulaBuddy-v1.4.4-Windows-x64-Setup.exe.sha256",
       "size": 115,
       "state": "uploaded",
-      "browser_download_url": "https://github.com/iamKyun/Golden-Spatula-Buddy/releases/download/v1.4.3/GoldenSpatulaBuddy-v1.4.3-Windows-x64-Setup.exe.sha256",
-      "digest": "sha256:3f9b4e4908578dde927e9f073bfa9685457570cffe4e970c9739002fb47b6890"
+      "browser_download_url": "https://github.com/iamKyun/Golden-Spatula-Buddy/releases/download/v1.4.4/GoldenSpatulaBuddy-v1.4.4-Windows-x64-Setup.exe.sha256",
+      "digest": "sha256:4f01d339b90bc213bd5427e605ec52cb06fc58c0917258e3b005a44d94aafe88"
     },
     {
-      "name": "GoldenSpatulaBuddy-v1.4.3-Windows-x64.zip",
-      "size": 85525322,
+      "name": "GoldenSpatulaBuddy-v1.4.4-Windows-x64.zip",
+      "size": 85617905,
       "state": "uploaded",
-      "browser_download_url": "https://github.com/iamKyun/Golden-Spatula-Buddy/releases/download/v1.4.3/GoldenSpatulaBuddy-v1.4.3-Windows-x64.zip",
-      "digest": "sha256:4b4f0fdfb80a97f9548419391e6dc985d2ca0e2f170b4fb931af00358ff292e9"
+      "browser_download_url": "https://github.com/iamKyun/Golden-Spatula-Buddy/releases/download/v1.4.4/GoldenSpatulaBuddy-v1.4.4-Windows-x64.zip",
+      "digest": "sha256:60b9451f7f473f82d0d648fe8330f64353c095a6937deac1cf3aa592ae51a23e"
     },
     {
-      "name": "GoldenSpatulaBuddy-v1.4.3-Windows-x64.zip.sha256",
+      "name": "GoldenSpatulaBuddy-v1.4.4-Windows-x64.zip.sha256",
       "size": 109,
       "state": "uploaded",
-      "browser_download_url": "https://github.com/iamKyun/Golden-Spatula-Buddy/releases/download/v1.4.3/GoldenSpatulaBuddy-v1.4.3-Windows-x64.zip.sha256",
-      "digest": "sha256:d27de915fe30582aadd45e8d2bae019333b677e76df62d81a0055e18739c3c57"
+      "browser_download_url": "https://github.com/iamKyun/Golden-Spatula-Buddy/releases/download/v1.4.4/GoldenSpatulaBuddy-v1.4.4-Windows-x64.zip.sha256",
+      "digest": "sha256:76dc736ba3a63197d86474a94828b11961fe380a315b947260ef7cf60ab13c4d"
     }
   ]
 }
