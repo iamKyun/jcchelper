@@ -305,7 +305,11 @@ def main():
     ap.add_argument("--stability", action="store_true", help="Audit small variations of supplemental validation crops")
     ap.add_argument("--agreement", nargs=2, type=Path, metavar=("LEFT", "RIGHT"),
                     help="Combine two named supplemental trials after checking the same records")
+    ap.add_argument("--check-conflicts", action="store_true",
+                    help="Abstain on a primary name contradicted by both supplemental votes")
     args = ap.parse_args()
+    if args.check_conflicts and not args.agreement:
+        ap.error("Conflict checks require an agreement trial")
     if args.agreement and not (args.base and args.stability and args.validation_only):
         ap.error("Agreement needs a validation-only supplemental trial with stability checks")
     if args.stability and not args.base:
@@ -360,7 +364,8 @@ def main():
         # Recompute gates on CPU, then audit the actual combined ONNX output.
         with torch.inference_mode():
             scores = torch.cat([net(batch) for batch in xv.split(64)]).numpy()
-        net = supplement.freeze(net, scores, validation if args.stability else None)
+        net = supplement.freeze(net, scores, validation if args.stability else None,
+                                check_conflicts=args.check_conflicts)
         ids = net.ids
         mapping = {key: i for i, key in enumerate(ids)}
         y = np.array([mapping.get(row["label"], len(ids)) for row in rows], dtype=np.int64)

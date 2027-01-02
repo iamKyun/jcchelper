@@ -32,14 +32,14 @@ FROZEN = {
     "source/augments.safetensors": "28d62e75677291019ece44d799bc52aed7cce7386f0eaa42209237185d9cb2bf",
 }
 
-# The built-in classifier preserves the reviewed primary predictions and uses
-# agreement between two supplemental networks. Review all four hashes together.
+# The built-in classifier can abstain on a conflict with both supplemental
+# networks. No primary prediction is relabelled. Review all four hashes together.
 REVIEWED = {
     **FROZEN,
-    "identity.pt": "5c7c9d93f86c100409e7e5122b3573885cd933abeb6a38ecb98a9d95da81dce6",
-    "identity.json": "70a7df03e7179ae4fe8767c627d389ae1b75c81ebbcaf60bd08d60fe82261e7c",
-    "identity.onnx": "1625672f30330c3fe2443fe2cc9423f265f4e85c72f78b9191a67b6435c9805b",
-    "source/identity.safetensors": "286b602bfa7787d6ed1446be91467832b37cb2a66e02efc162f591921ee76bca",
+    "identity.pt": "9cf4512d945e1cc552090a1c7f82485ce069fcba60b47e8b5c43e2b9c945428f",
+    "identity.json": "8bd125e92b59041effba8dc229106f85a404e0def3af176e4a3a74d829be3f35",
+    "identity.onnx": "fe59b2b762c657d080d0b6692625855dd2626372c6682e150a21bb6f4ab40506",
+    "source/identity.safetensors": "7cc029421bf58f6a2e1f1ff53fa4311f5b242266c99866fc2d30b935589bfdcf",
 }
 EXTRAS = frozenset(name for name in REVIEWED if not name.endswith(".pt"))
 

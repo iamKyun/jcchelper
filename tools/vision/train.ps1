@@ -15,6 +15,7 @@ param(
   [string]$IdentityViews,
   [string]$IdentityBase,
   [switch]$IdentityStability,
+  [switch]$IdentityCheckConflicts,
   [ValidateCount(2,2)]
   [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$')][string[]]$IdentityAgreement,
   [string]$IdentityOutput,
@@ -72,9 +73,12 @@ if (($IdentityRecipe -ne 'classic' -or $PSBoundParameters.ContainsKey('IdentityS
      $PSBoundParameters.ContainsKey('IdentitySyntheticPercent')) -and !$IdentityTrial) {
   throw 'Use -IdentityRecipe, -IdentitySeed or -IdentitySyntheticPercent only for a named validation trial.'
 }
+if ($IdentityCheckConflicts -and !$IdentityAgreement) {
+  throw 'Use -IdentityCheckConflicts only with -IdentityAgreement.'
+}
 if ($PSBoundParameters.ContainsKey('IdentityAgreement')) {
   $allowed = @('Python','Work','Library','IdentityTrial','IdentityBase','IdentityStability','IdentityRecords',
-               'IdentityAgreement','Verbose','Debug','ErrorAction')
+               'IdentityAgreement','IdentityCheckConflicts','Verbose','Debug','ErrorAction')
   if (!$IdentityTrial -or !$IdentityBase -or !$IdentityRecords -or
       $IdentityAgreement[0] -eq $IdentityAgreement[1] -or ($PSBoundParameters.Keys | Where-Object { $_ -notin $allowed })) {
     throw 'Use -IdentityAgreement with two different named trials, their shared records and a new supplemental trial.'
@@ -249,6 +253,7 @@ try {
         $options+=@('--base',$primary)
         if ($IdentityStability) { $options+='--stability' }
         if ($IdentityAgreement) {
+          if ($IdentityCheckConflicts) { $options+='--check-conflicts' }
           $options+='--agreement'
           foreach ($trial in $IdentityAgreement) {
             $options+=(Get-Item -LiteralPath "$workDir/identity-trials/$trial").FullName

@@ -13,6 +13,7 @@ from identity_stability import measure, predictions
 MIN_FRAMES, MIN_TRAIN_GROUPS = 8, 2
 MIN_POSITIONS, MIN_ZONE_GROUPS = 4, 2
 LEVELS = (.99, .995, .998, .999, .9995, .9999)
+CONFLICT_FLOOR = .99
 
 
 def eligible_ids(rows, existing, *, evidence=None):
@@ -116,7 +117,7 @@ def restore_primary(state, roster, base_ids, build):
 
 class SupplementalClassifier(nn.Module):
     """One graph, one CPU session. The output contains only approved classes."""
-    def __init__(self, base, extra, base_ids, extra_ids, threshold, gates, roster=None):
+    def __init__(self, base, extra, base_ids, extra_ids, threshold, gates, roster=None, *, check_conflicts=False):
         super().__init__()
         self.base, self.extra = base, extra
         if not gates or not set(gates) <= set(extra_ids) - set(base_ids) - {"?"}:
@@ -136,6 +137,12 @@ class SupplementalClassifier(nn.Module):
         indices("extra_ix", [extra_ids.index(k) if k in gates else 0 for k in self.ids[1:]])
         self.register_buffer("extra_mask", torch.tensor([k in gates for k in self.ids[1:]]))
         indices("discard", [i for i, k in enumerate(extra_ids) if k not in gates])
+        if check_conflicts:
+            if not isinstance(extra, Agreement) or not set(base_ids) <= set(extra_ids):
+                raise ValueError("Conflict checks require two votes covering every primary class")
+            indices("peer_ix", [extra_ids.index(k) for k in base_ids])
+        else:
+            self.register_buffer("peer_ix", None)
         # Preserve even the rejected output labels for editing/retraining. These
         # indices are not referenced by forward(), so the ONNX graph stays lean.
         if roster is not None:
@@ -148,6 +155,13 @@ class SupplementalClassifier(nn.Module):
         # Keep the primary decision even in the roundoff band around the Rust threshold.
         use = ((index == 0) | (confidence < self.threshold - 1e-5)) & (score >= self.gates.index_select(0, picked))
         primary = torch.where(self.base_mask, original.index_select(1, self.base_ix), -10000.)
+        if self.peer_ix is not None:
+            # Agreement returns the weaker score, or uniform logits when
+            # the two disagree. A veto can only blank a name, never relabel it.
+            conflict = ((index != 0) & (confidence >= self.threshold)
+                        & (picked != 0) & (score >= CONFLICT_FLOOR)
+                        & (picked != self.peer_ix.index_select(0, index)))
+            primary = torch.where(conflict[:, None], torch.zeros_like(primary), primary)
         # Discarded logits still count against the new name's confidence.
         unknown = torch.logsumexp(candidate.index_select(1, self.discard), 1, keepdim=True)
         kept = torch.where(self.extra_mask, candidate.index_select(1, self.extra_ix), -10000.)
@@ -206,7 +220,8 @@ def restore_supplement(state, spec):
         raise ValueError("Invalid supplemental identity thresholds")
     base = restore_primary(state, roster, base_ids, build)
     net = SupplementalClassifier(base, restore_extra(state, len(extra_ids), build),
-                                 base_ids, extra_ids, spec["threshold"], gates, roster)
+                                 base_ids, extra_ids, spec["threshold"], gates, roster,
+                                 check_conflicts="peer_ix" in state)
     if net.ids[1:] != ids or any(name not in state or state[name].dtype != value.dtype
                                  or not torch.equal(state[name], value)
                                  for name, value in net.named_buffers(recurse=False)):
@@ -249,6 +264,8 @@ def load_agreement(paths, library, records_digest, plan):
 
 
 class SupplementPlan:
+    abstain = None
+
     def __init__(self, path, library, rows, ids, validation):
         from classifiers import checked, export
         from eval_identity import checked_spec
@@ -367,7 +384,20 @@ class SupplementPlan:
             by_id[key] = dict(item, reason=reason)
         return {"floor": floor, "counts": dict(Counter(r["reason"] for r in by_id.values())), "by_id": by_id}
 
-    def freeze(self, net, scores, validation=None):
+    def check_primary(self, top, confidence):
+        # Reconstruct the exact allowed omissions before exporting to ONNX.
+        # Do not accept a lost correct name, an unverified position or an
+        # unexplained switch, even if the total error count goes down.
+        peers = np.array(self.ids)[top]
+        veto = ((self.old != "?") & (peers != "?") & (self.old != peers)
+                & (confidence >= CONFLICT_FLOOR))
+        if np.any(veto & (peers != self.expected)):
+            raise ValueError("Conflict check would suppress a correct or unverified primary name")
+        return veto
+
+    def freeze(self, net, scores, validation=None, *, check_conflicts=False):
+        if check_conflicts and (validation is None or not isinstance(net, Agreement)):
+            raise ValueError("Conflict checks require a stable agreement trial")
         self.gates, self.hits = self.fit(scores)
         before, stress = self.gates, None
         if validation is not None:
@@ -388,13 +418,16 @@ class SupplementPlan:
             raise ValueError(f"No safe supplemental calibration after stability checks: {rejected}")
         levels = np.array([self.gates.get(k, 2.) for k in self.ids], dtype=np.float32)
         self.accepted = self.available & (confidence >= levels[top])
+        self.abstain = self.check_primary(top, confidence) if check_conflicts else None
         return SupplementalClassifier(self.base, net, self.original, self.ids,
-                                      self.threshold, self.gates, self.roster).eval()
+                                      self.threshold, self.gates, self.roster,
+                                      check_conflicts=check_conflicts).eval()
 
     def audit(self, logits, ids):
         index, score = predictions(logits)
         now = np.where(score >= self.threshold, np.array(ids)[index], "?")
-        if len(now) != len(self.old) or np.any((self.old != "?") & (self.old != now)):
+        primary = self.old if self.abstain is None else np.where(self.abstain, "?", self.old)
+        if len(now) != len(self.old) or np.any((self.old != "?") & (primary != now)):
             raise ValueError("Export changed a primary decision")
         added = (self.old == "?") & (now != "?")
         if (not np.array_equal(added, self.accepted) or int(added.sum()) != self.hits
@@ -409,4 +442,6 @@ class SupplementPlan:
                 "withdrawn_primary_labels": sorted(self.withdrawn), "screening": self.screening,
                 "validation_recordings_by_id": counts,
                 "validation_recordings_by_zone": by_zone,
-                "validation_added": self.hits, "primary_names": int((self.old != "?").sum())}
+                "validation_added": self.hits, "primary_names": int((self.old != "?").sum()),
+                "conflicts_checked": self.abstain is not None,
+                "primary_abstained": int(self.abstain.sum()) if self.abstain is not None else 0}

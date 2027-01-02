@@ -155,7 +155,7 @@ mod tests {
             assert_eq!(active.len(), 21);
             assert_eq!(withdrawn, &[json!("1550")]);
         } else if identity["sha256"]
-            == "1625672f30330c3fe2443fe2cc9423f265f4e85c72f78b9191a67b6435c9805b"
+            == "fe59b2b762c657d080d0b6692625855dd2626372c6682e150a21bb6f4ab40506"
         {
             assert_eq!(active.len(), 60);
             assert!(withdrawn.is_empty());

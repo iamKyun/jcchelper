@@ -15,7 +15,7 @@
 - `board.onnx` 和 `source/board.safetensors` 为 iamKyun 在 2026 年基于 [Ultralytics YOLO11n](https://github.com/ultralytics/assets/releases/tag/v8.4.0) 微调的棋子定位模型，按 GNU AGPL-3.0 分发。原模型与框架版权归 Ultralytics 及其贡献者。改动包括合并为单一棋子类别、微调、导出 512 × 288 ONNX 和清理路径元数据。模型只给出位置，不能区分英雄身份和阵营。详见 `AGPL-3.0.txt` 和 [上游许可说明](https://www.ultralytics.com/license)。
 - 定位训练使用 [Carey8175 的 S13 标注数据](https://huggingface.co/datasets/Carey8175/spatula_s13_yolo_detection/tree/afca42540aca3952b3b7dbf73ee3ac074dd69100)，数据卡标注 Apache-2.0。训练时去除预增强副本及英雄类别。包内没有该数据集或玩家截图。
 - `names.onnx` 是使用 94 条 S19 弈子名的合成字图训练的商店卡名分类器。`names.json` 仅含赛季、ID 与卡名映射，名单来自 DataJ 历史资料。卡名分类器及独立原创代码按 MIT 提供，见 `MIT.txt`。游戏名称和素材归原权利人所有，不含字库文件。
-- `augments.onnx` 与 `identity.onnx` 是本项目从零训练的两个分类器。各自同名 JSON 仅提供格式、赛季、标签、拒识门槛和模型摘要。本项目原创分类器、对应可编辑参数及原创代码按 MIT 提供。强化训练参考 DataJ 历史资料和[腾讯官方图鉴](https://jcc.qq.com/ingame/#/view-buff-mode19s20-l3)的图标。弈子身份训练使用公开 PC 录像的局部弱标注，训练阶段另加模拟裁片。包内没有图标、视频、截图、裁片、标注清单或原始训练检查点。游戏素材和录像仍归原权利人所有。
+- `augments.onnx` 与 `identity.onnx` 是本项目从零训练的两个分类器。各自同名 JSON 仅提供格式、赛季、标签、拒识门槛和模型摘要。本项目原创分类器、对应可编辑参数及原创代码按 MIT 提供。强化训练参考 DataJ 历史资料和[腾讯官方图鉴](https://jcc.qq.com/ingame/#/view-buff-mode19s20-l3)的图标。弈子身份训练使用公开 PC 录像的局部弱标注，训练阶段另加模拟裁片。两个补充分类器以高置信度一致反对原模型时，该位置留空，不使用另一名字替换。包内没有图标、视频、截图、裁片、标注清单或原始训练检查点。游戏素材和录像仍归原权利人所有。
 - `rec.onnx` 为 [RapidOCR 1.4.4](https://pypi.org/project/rapidocr-onnxruntime/1.4.4/) 携带的 `ch_PP-OCRv4_rec_infer.onnx`，只改了文件名。上游模型版权归 Baidu 及相关 PaddleOCR 权利人，按 Apache-2.0 分发。详见 `Apache-2.0.txt` 与 [RapidOCR 模型说明](https://github.com/RapidAI/RapidOCR/blob/main/python/MODEL_LICENSES.md)。
 - `onnxruntime.dll` 来自 Microsoft [ONNX Runtime 1.22.1](https://pypi.org/project/onnxruntime/1.22.1/) 的 Windows x64 CPU 包。见 `ORT-LICENSE.txt`、`ORT-Notices.txt` 和 `ORT-Privacy.md`。
 

@@ -224,6 +224,14 @@ class SupplementTests(unittest.TestCase):
             self.assertEqual(len(parents), 2)
             combined = candidate(pair)
             editable_model("identity", combined.state_dict(), spec, export("identity", combined))
+            guarded = SupplementalClassifier(build(3), pair, old, ids, .95, {"1": .99}, roster,
+                                             check_conflicts=True).eval()
+            graph = export("identity", guarded)
+            editable_model("identity", guarded.state_dict(), spec, graph)
+            changed = guarded.state_dict()
+            changed["peer_ix"] = changed["peer_ix"].flip(0)
+            with self.assertRaisesRegex(ValueError, "routing"):
+                editable_model("identity", changed, spec, graph)
             for paths, digest in (([a, a], "same"), ([a, b], "other")):
                 with self.assertRaises(ValueError):
                     load_agreement(paths, library, digest, plan)
@@ -300,6 +308,52 @@ class SupplementTests(unittest.TestCase):
             conflicts(np.zeros((2, 3)), ids, expected)
         with self.assertRaises(ValueError):
             conflicts(np.full((3, 3), np.nan), ids, expected)
+
+    def test_primary_conflict_can_only_abstain_on_two_confident_votes(self):
+        import torch
+        from identity_supplement import Agreement, SupplementalClassifier
+
+        class Slice(torch.nn.Module):
+            def __init__(self, start, size):
+                super().__init__()
+                self.start, self.size = start, size
+
+            def forward(self, x):
+                return x[:, self.start:self.start+self.size]
+
+        base, first, second = Slice(0, 3), Slice(3, 5), Slice(8, 5)
+        primary, extra = ["?", "2", "4"], ["?", "1", "2", "3", "4"]
+        net = SupplementalClassifier(base, Agreement(first, second), primary, extra,
+                                     .95, {"1": .995}, check_conflicts=True)
+        with self.assertRaisesRegex(ValueError, "two votes"):
+            SupplementalClassifier(base, first, primary, extra, .95, {"1": .995}, check_conflicts=True)
+        with self.assertRaisesRegex(ValueError, "every primary"):
+            SupplementalClassifier(base, Agreement(first, second), primary, extra[:-1],
+                                   .95, {"1": .995}, check_conflicts=True)
+
+        votes = [(2, 1, 1), (2, 3, 3), (2, 2, 2), (2, 0, 0), (2, 1, 3),
+                 (2, 1, 1), (2, 1, 1), (0, 1, 1), (0, 3, 3), (1, 2, 2)]
+        rows = torch.cat([torch.eye(n)[list(i)] for n, i in zip([3, 5, 5], zip(*votes))], 1) * 12.
+        rows[5, 4] = rows[6, 9] = 5.
+        scores, idx = net(rows).softmax(1).max(1)
+        self.assertEqual([net.ids[i] if s >= .95 else "?" for i, s in zip(idx, scores)],
+                         ["?", "?", "?", "4", "4", "4", "4", "1", "?", "2"])
+
+    def test_primary_conflicts_need_same_position_and_confirmed_validation_labels(self):
+        import numpy as np
+        from identity_supplement import SupplementPlan
+        plan = SupplementPlan.__new__(SupplementPlan)
+        plan.ids = ["?", "1", "2", "3"]
+        plan.old = np.array(["1", "?", "2", "2", "3"])
+        plan.expected = np.array(["2", "2", "2", "?", "3"])
+        votes = np.array([2, 2, 2, 0, 1])
+        scores = np.array([.999, 1., 1., 1., .98])
+        self.assertEqual(plan.check_primary(votes, scores).tolist(), [True, False, False, False, False])
+        for slot in (0, 2, 3):
+            conflicting = votes.copy()
+            conflicting[slot] = 3
+            with self.assertRaisesRegex(ValueError, "suppress"):
+                plan.check_primary(conflicting, scores)
 
     def test_primary_name_always_wins_and_disabled_classes_stay_unknown(self):
         import torch
@@ -426,6 +480,19 @@ class SupplementTests(unittest.TestCase):
         self.assertEqual(report["validation_added"], 4)
         self.assertEqual(report["validation_recordings_by_id"], {"2": 2})
         self.assertEqual(report["validation_recordings_by_zone"], {"2": {"field": 2, "bench": 2}})
+        # An authorized omission cannot become a replacement or be silently skipped.
+        plan.abstain = np.array([True, False, False, False, False, False, False])
+        plan.expected[0] = "2"
+        for replacement in (1, 2):
+            invalid = logits.copy()
+            invalid[0] = np.eye(3)[replacement] * 11.
+            with self.assertRaisesRegex(ValueError, "primary"):
+                plan.audit(invalid, ids)
+        withheld = logits.copy()
+        withheld[0] = 0.
+        self.assertEqual(plan.audit(withheld, ids)["primary_abstained"], 1)
+        plan.abstain = None
+        plan.expected[0] = "1"
         # Same class, hit count and independent recordings, different position.
         moved = logits.copy()
         moved[[1, 6]] = moved[[6, 1]]
