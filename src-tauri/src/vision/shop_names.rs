@@ -158,19 +158,24 @@ fn confirmed_title(net: &mut Session, b: &Pixels, rect: Rect, r: &Roster) -> Opt
     (second == id).then_some(id)
 }
 
-// Around 1080p, mapping a dense 14–17 px name to the ordinary 24 px
-// input can merge two adjacent strokes. Retry compact names at the
-// upper end of the trained 23–26 px range. Keep a single glyph at 24 px.
+// At 720p a one-pixel phase shift can erase most of a stroke. Use the
+// small end of the trained 23–26 px range for compact multi-glyph titles.
+const SMALL_TITLE_HEIGHT: usize = 23;
+
 fn dense_size(rect: Rect) -> Option<(usize, usize)> {
     let width @ 1280..=1920 = rect.pc_width? else {
         return None;
     };
-    if !(14..=17).contains(&rect.h) || !(width * 67..=width * 95).contains(&(rect.h * 10000)) {
+    let compact = (rect.h * 17..=rect.h * 44).contains(&(rect.w * 10));
+    let h = if width <= 1366 && compact && (width * 66..=width * 94).contains(&(rect.h * 10000)) {
+        SMALL_TITLE_HEIGHT
+    } else if !(14..=17).contains(&rect.h) || !(width * 67..=width * 95).contains(&(rect.h * 10000))
+    {
         return None;
-    }
-    let h = if square_pc_title(rect) {
+    } else if square_pc_title(rect) {
         24
-    } else if (rect.h * 17..=rect.h * 44).contains(&(rect.w * 10)) {
+    } else if compact {
+        // The larger 1080p glyphs need space between adjacent strokes.
         26
     } else {
         return None;
@@ -180,10 +185,11 @@ fn dense_size(rect: Rect) -> Option<(usize, usize)> {
 
 fn dense_title(net: &mut Session, b: &Pixels, rect: Rect, r: &Roster) -> Option<String> {
     let (w, h) = dense_size(rect)?;
-    // Gold foil is bright even between strokes. Use the upper contrast
-    // cutoff from the training masks, only for a complete single glyph.
+    let small = h == SMALL_TITLE_HEIGHT;
+    // Gold foil is bright even between strokes. Small names already
+    // require matching bounds, for larger gold names keep the single-glyph rule.
     let cutoff = if backdrop(b, rect).1 {
-        if !square_pc_title(rect) {
+        if !small && !square_pc_title(rect) {
             return None;
         }
         200
@@ -206,8 +212,13 @@ fn dense_title(net: &mut Session, b: &Pixels, rect: Rect, r: &Roster) -> Option<
     };
     // Threshold the original pixels first, then require a separate cubic
     // reconstruction to agree. Both use the ordinary confidence and fit.
+    // Map the centres of the output pixels for tiny glyphs. Preserve
+    // the original top-left alignment for larger lettering.
+    let offset = usize::from(small);
     let first = read(net, &|x, y| {
-        ink.get_pixel((x * rect.w / w) as u32, (y * rect.h / h) as u32)[0]
+        let u = (2 * x + offset) * rect.w / (2 * w);
+        let v = (2 * y + offset) * rect.h / (2 * h);
+        ink.get_pixel(u as u32, v as u32)[0]
     })?;
     let smooth = image::imageops::resize(
         &ink,
@@ -314,6 +325,59 @@ fn dense_resample_needs_a_full_pc_label_in_the_measured_size_range() {
         for w in 1..=128 {
             if let Some((sx, sy)) = dense_size(Rect { w, h, ..rect }) {
                 assert!(sx <= 120 && sy + 4 <= 32);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tiny_resample_requires_measured_multi_glyph_pc_titles() {
+    let rect = Rect {
+        x: 3,
+        y: 4,
+        w: 24,
+        h: 10,
+        pc_width: Some(1280),
+    };
+    assert_eq!(dense_size(rect), Some((55, 23)));
+    assert_eq!(
+        dense_size(Rect {
+            w: 30,
+            pc_width: Some(1366),
+            ..rect
+        }),
+        Some((69, 23))
+    );
+    for invalid in [
+        Rect {
+            pc_width: None,
+            ..rect
+        },
+        Rect {
+            pc_width: Some(1279),
+            ..rect
+        },
+        Rect {
+            pc_width: Some(1367),
+            ..rect
+        },
+        Rect {
+            pc_width: Some(1920),
+            ..rect
+        },
+        Rect { h: 8, ..rect },
+        Rect { h: 13, ..rect },
+        Rect { w: 10, ..rect },
+        Rect { w: 45, ..rect },
+    ] {
+        assert_eq!(dense_size(invalid), None);
+    }
+    for h in 9..=12 {
+        for w in 1..=72 {
+            if let Some((sx, sy)) = dense_size(Rect { w, h, ..rect }) {
+                assert!(sx <= 120 && sy + 4 <= 32);
+                assert!(!square_pc_title(Rect { w, h, ..rect }));
             }
         }
     }
