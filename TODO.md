@@ -1,21 +1,10 @@
 # 版本计划与待办
 
-当前正式版是 [1.4.2](https://github.com/iamKyun/Golden-Spatula-Buddy/releases/tag/v1.4.2)。下一批先完善官方 PC 版，MuMu 和雷电排在 1.5.0。
+当前正式版是 [1.4.3](https://github.com/iamKyun/Golden-Spatula-Buddy/releases/tag/v1.4.3)。下一批先完善官方 PC 版，MuMu 和雷电排在 1.5.0。
 
 [更新记录](CHANGELOG.md) · [教练设计与验收](docs/ROADMAP.md) · [识别模型实测](docs/VISION.md) · [反馈问题](https://github.com/iamKyun/Golden-Spatula-Buddy/issues)
 
 ## 1.4.x · 官方 PC 版
-
-### 1.4.3 · 已合入，尚未发布
-
-- [x] **AI 置顶**　修复短时漏读引起的闪烁和快速拖动中断。商店用金翼皇冠、蓝钻和明确的购买标记区分提示。
-- [x] **复盘名次**　同一次结算短时补读，核对中文、分行名次。旧记录可手动补录或更正，未知名次不计入前四率。
-- [x] **自动选阵**　前期多看主力装备，中后期多看场上星级。备战席的低费单卡不应挤掉已经成型的主力。保留手动锁阵和固定选择。
-- [x] **选秀与分装**　说明拿哪个散件、能合什么、交给谁。同一件装备只算一次，实物确认后再画交接标记。
-- [x] **商店快读**　校正偏移卡槽和金币，复核金色卡面上的亮点、单字和长名字。标题被裁切时撤下旧读数。[回放验证](docs/VISION.md#小字号商店离线对照)分开统计卡名和拖牌时露出的空槽。
-- [x] **棋盘和备战席**　排除小小英雄血条和拖动重影。S19 身份模型可辅助辨认 60 种弈子，两套补充模型都以高置信度认成另一名弈子时，暂不报名字。
-- [x] **应用更新**　支持自动换源、手动选源和取消重试。[备用下载页](updates/README.md)提供安装版、便携版和校验值。
-- [x] **项目首页**　显示正式版和 Windows 构建状态，更新[许可](LICENSE)与只读画面说明。
 
 ### 1.4.4 · 优先处理
 
@@ -51,6 +40,7 @@
 
 | 版本 | 主要交付 |
 | --- | --- |
+| [1.4.3](https://github.com/iamKyun/Golden-Spatula-Buddy/releases/tag/v1.4.3) | 修复 AI 置顶拖动和闪烁、增强商店标记、补录名次、识别模型与备用下载源 |
 | [1.4.2](https://github.com/iamKyun/Golden-Spatula-Buddy/releases/tag/v1.4.2) | 五个视觉模型随应用安装，修复[阵容同步一直转圈](https://github.com/iamKyun/Golden-Spatula-Buddy/issues/1) |
 | [1.4.1](https://github.com/iamKyun/Golden-Spatula-Buddy/releases/tag/v1.4.1) | DataTFT 阵容与图鉴、阿卡丽形态核对、赛季资料折叠与只读保护 |
 | [1.4.0](https://github.com/iamKyun/Golden-Spatula-Buddy/releases/tag/v1.4.0) | 合并阵容库、一图流导入、局势分析、换阵确认和浮层联动 |
