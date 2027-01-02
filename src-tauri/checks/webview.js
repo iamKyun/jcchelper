@@ -1146,7 +1146,10 @@
     await gameSize('pillar','contain');await snap('boardPillar');
     await gameSize();
     await snap('board');
-    check.slimHud=check.board.hud?.caption[0]===401&&check.board.hud.caption[1]===106&&check.board.hud?.shopHeight<=29;
+    // The 2K crown and gem occupy 42 px *above* the card rail. Its
+    // lower edge and slot centers must stay fixed as the badge grows upward.
+    check.slimHud=check.board.hud?.caption[0]===401&&check.board.hud.caption[1]===106&&
+      check.board.hud.shopHeight===42&&check.board.hud.aligned;
     const {alpha=[],rimAlpha=[]}=check.board.hud||{};
     const [idleRim,focusedRim,exitRim]=rimAlpha;
     check.hudInteraction=check.board.hud?.dragged&&alpha.length===3&&alpha.every(a=>a===255)&&

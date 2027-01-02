@@ -13,15 +13,16 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::Mutex,
+    time::Duration,
 };
 use tauri::{Manager, WebviewWindow};
 use tempfile::NamedTempFile;
 use windows::Win32::{
-    Foundation::HANDLE,
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HANDLE},
     Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     },
 };
 
@@ -33,6 +34,8 @@ const LINK: &str = "个人阵容文件和目录不能使用链接";
 const LARGE: &str = "个人阵容文件超过 32 MiB，未保存";
 const READ: &str = "无法读取个人阵容，请检查文件权限或占用情况";
 const WRITE: &str = "无法保存个人阵容，请检查程序目录写入权限和剩余空间";
+const BUSY: &str = "个人阵容文件正被占用，请稍后再保存";
+const RETRY_MS: [u64; 4] = [8, 24, 64, 128];
 const TOPICS: &[&str] = &[
     "运营思路",
     "阵容分析",
@@ -230,7 +233,7 @@ fn profile(root: &Path, create: bool) -> Result<Option<(PathBuf, Vec<File>)>> {
             match fs::create_dir(path) {
                 Ok(()) => (),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-                Err(_) => return Err(anyhow!(WRITE)),
+                Err(e) => return Err(e).context(WRITE),
             }
         }
         let file = match OpenOptions::new()
@@ -243,7 +246,7 @@ fn profile(root: &Path, create: bool) -> Result<Option<(PathBuf, Vec<File>)>> {
             Err(e) if path == dir && e.kind() == io::ErrorKind::NotFound && !create => {
                 return Ok(None)
             }
-            Err(_) => return Err(anyhow!(READ)),
+            Err(e) => return Err(e).context(READ),
         };
         let meta = file.metadata().context(READ)?;
         ensure!(
@@ -265,7 +268,7 @@ fn bytes(path: &Path) -> Result<Option<(String, Vec<u8>)>> {
     {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(anyhow!(READ)),
+        Err(e) => return Err(e).context(READ),
     };
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: file owns the live handle for the entire call.
@@ -308,6 +311,40 @@ fn read(dir: &Path) -> Result<Value> {
 
 fn write(dir: &Path, revision: Option<&str>, data: Value) -> Result<String> {
     let _guard = ACCESS.lock().map_err(|_| anyhow!(WRITE))?;
+    write_with_wait(dir, revision, data, std::thread::sleep)
+}
+
+fn sharing_error(error: &io::Error) -> bool {
+    error.raw_os_error().is_some_and(|code| {
+        code == ERROR_SHARING_VIOLATION.0 as i32 || code == ERROR_LOCK_VIOLATION.0 as i32
+    })
+}
+
+fn rename_error(path: &Path, error: io::Error) -> io::Error {
+    // MoveFileExW can report ACCESS_DENIED when a reader omitted
+    // FILE_SHARE_DELETE. Probe the same permission without deleting or
+    // following anything. ACL and read-only errors are not retryable.
+    if error.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32) {
+        if let Err(probe) = OpenOptions::new()
+            .access_mode(DELETE.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+        {
+            if sharing_error(&probe) {
+                return probe;
+            }
+        }
+    }
+    error
+}
+
+fn write_with_wait(
+    dir: &Path,
+    revision: Option<&str>,
+    data: Value,
+    mut wait: impl FnMut(Duration),
+) -> Result<String> {
     validate(&data)?;
     if let Some(s) = revision {
         ensure!(
@@ -317,19 +354,34 @@ fn write(dir: &Path, revision: Option<&str>, data: Value) -> Result<String> {
             CONFLICT
         );
     }
+    let mut delays = RETRY_MS.into_iter();
+    loop {
+        match save_once(dir, revision, &data) {
+            Err(e) if e.downcast_ref::<io::Error>().is_some_and(sharing_error) => {
+                let delay = delays.next().context(BUSY)?;
+                wait(Duration::from_millis(delay));
+            }
+            result => return result,
+        }
+    }
+}
+
+// Each attempt starts with fresh directory and destination handles. Never
+// keep a verified revision or a pending rename across the wait.
+fn save_once(dir: &Path, revision: Option<&str>, data: &Value) -> Result<String> {
     let (path, _dirs) = profile(dir, revision.is_none())?.context(CONFLICT)?;
     match load(&path)? {
         Some((current, old)) => {
             // Equivalent content from another save doesn't need a rewrite.
             // JSON object key order, indentation and BOM are not user edits.
-            if old == data {
+            if &old == data {
                 return Ok(current);
             }
             ensure!(Some(current.as_str()) == revision, CONFLICT);
         }
         None => ensure!(revision.is_none(), CONFLICT),
     }
-    let mut serialized = serde_json::to_vec_pretty(&data).context(WRITE)?;
+    let mut serialized = serde_json::to_vec_pretty(data).context(WRITE)?;
     serialized.push(b'\n');
     ensure!(serialized.len() <= LIMIT, LARGE);
     let mut temp = NamedTempFile::new_in(path.parent().context(WRITE)?).context(WRITE)?;
@@ -340,12 +392,14 @@ fn write(dir: &Path, revision: Option<&str>, data: Value) -> Result<String> {
         // destination handle before the atomic rename can replace it.
         let (current, _) = bytes(&path)?.context(CONFLICT)?;
         ensure!(current == expected, CONFLICT);
-        temp.persist(&path).context(WRITE)?;
+        temp.persist(&path)
+            .map_err(|e| rename_error(&path, e.error))
+            .context(WRITE)?;
     } else {
         temp.persist_noclobber(&path)
             .map_err(|e| match e.error.kind() {
                 io::ErrorKind::AlreadyExists => anyhow!(CONFLICT),
-                _ => anyhow!(WRITE),
+                _ => anyhow!(e.error).context(WRITE),
             })?;
     }
     Ok(hash(&serialized))
@@ -483,6 +537,131 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(write(root, Some(&saved), archive()).is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_brief_reader_can_release_the_roster_before_delete_is_saved() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("profile/rosters.json");
+        let old = archive();
+        let first = write(root, None, old.clone()).unwrap();
+        let mut removed = old.clone();
+        removed["seasons"]["19"]["records"] = json!([]);
+        for share in [FILE_SHARE_READ.0, 0] {
+            let mut reader = Some(
+                OpenOptions::new()
+                    .read(true)
+                    .share_mode(share)
+                    .open(&path)
+                    .unwrap(),
+            );
+            let mut waits = vec![];
+            let next = write_with_wait(root, Some(&first), removed.clone(), |delay| {
+                waits.push(delay.as_millis());
+                drop(reader.take().unwrap());
+                assert_eq!(read(root).unwrap()["data"], old);
+                assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+            })
+            .unwrap();
+            assert_eq!(waits, [RETRY_MS[0] as u128]);
+            assert_eq!(read(root).unwrap()["data"], removed);
+            assert_eq!(write(root, Some(&next), old.clone()).unwrap(), first);
+        }
+    }
+
+    #[test]
+    fn a_wait_never_authorizes_overwriting_a_changed_deleted_or_linked_file() {
+        for action in ["edit", "delete", "hard link", "directory link"] {
+            let dir = tempdir().unwrap();
+            let other = tempdir().unwrap();
+            let root = dir.path();
+            let profile = root.join("profile");
+            let path = profile.join("rosters.json");
+            let first = write(root, None, archive()).unwrap();
+            let mut candidate = archive();
+            candidate["seasons"]["19"]["records"] = json!([]);
+            let mut reader = Some(
+                OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ.0)
+                    .open(&path)
+                    .unwrap(),
+            );
+            let prior = fs::read(&path).unwrap();
+            let other_file = other.path().join("rosters.json");
+            fs::write(&other_file, &prior).unwrap();
+            let mut edited = archive();
+            edited["seasons"]["19"]["records"][0]["updated"] = json!(666);
+            let changed = serde_json::to_vec(&edited).unwrap();
+            let mut linked = false;
+            let failure = write_with_wait(root, Some(&first), candidate, |_| {
+                drop(reader.take().unwrap());
+                match action {
+                    "edit" => fs::write(&path, &changed).unwrap(),
+                    "delete" => fs::remove_file(&path).unwrap(),
+                    "hard link" => {
+                        fs::remove_file(&path).unwrap();
+                        fs::hard_link(&other_file, &path).unwrap();
+                    }
+                    _ => {
+                        fs::rename(&profile, root.join("original")).unwrap();
+                        linked = std::os::windows::fs::symlink_dir(other.path(), &profile).is_ok();
+                    }
+                }
+            })
+            .unwrap_err();
+            assert!(reader.is_none());
+            let expected = if action == "hard link" || linked {
+                LINK
+            } else {
+                CONFLICT
+            };
+            assert_eq!(failure.to_string(), expected, "{action}");
+            assert_eq!(fs::read(&other_file).unwrap(), prior);
+            if linked {
+                fs::remove_dir(&profile).unwrap();
+            }
+            match action {
+                "edit" => assert_eq!(fs::read(&path).unwrap(), changed),
+                "delete" => assert!(!path.exists()),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn busy_wait_is_bounded_and_readonly_is_not_retried() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("profile/rosters.json");
+        let first = write(root, None, archive()).unwrap();
+        let mut candidate = archive();
+        candidate["seasons"]["19"]["records"] = json!([]);
+        let reader = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&path)
+            .unwrap();
+        let mut waits = vec![];
+        let error = write_with_wait(root, Some(&first), candidate.clone(), |d| {
+            waits.push(d.as_millis() as u64)
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), BUSY);
+        assert_eq!(waits, RETRY_MS);
+        drop(reader);
+        let original = fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly).unwrap();
+        let denied = write_with_wait(root, Some(&first), candidate, |_| {
+            panic!("unexpected retry")
+        });
+        fs::set_permissions(&path, original).unwrap();
+        assert_eq!(denied.unwrap_err().to_string(), WRITE);
+        assert_eq!(read(root).unwrap()["revision"], first);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]
