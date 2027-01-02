@@ -125,6 +125,7 @@ impl Region {
 #[derive(Default)]
 struct Cache {
     data: Frame,
+    obscured_shop: bool,
     stamps: [Option<(Instant, Vec<u8>)>; 11],
     header: scenes::Cues,
     right: scenes::Cues,
@@ -1060,10 +1061,12 @@ impl Reader {
         } else {
             shop::rail::locate(&src)
         };
+        let obscured = rail.is_some_and(shop::rail::Rail::labels_cut);
+        let rail = rail.filter(|_| !obscured);
         let replay = controls
             || readouts::replay_icon(&src)
             || mode.carries_replay(&self.cache, rail.is_some());
-        let hidden_shop = replay && rail.is_none();
+        let hidden_shop = obscured || replay && rail.is_none();
         let changed_mode = replay != self.cache.data.replay;
         if changed_mode {
             self.fast = shop::Shop::default();
@@ -1083,6 +1086,7 @@ impl Reader {
         self.cache.data.width = w;
         self.cache.data.height = h;
         self.cache.data.replay = replay;
+        self.cache.obscured_shop = hidden_shop;
         let layout_changed = self.cache.data.strip.rail.is_some() != rail.is_some();
         if self.cache.changed(0, HEAD, &src, force || layout_changed) {
             let lines = self.read_text(&src, HEAD, 2800, false)?;
@@ -1177,10 +1181,12 @@ impl Reader {
         }
         if hidden_shop {
             self.cache.data.pc = true;
-            // Expanding the timeline covers all five cards and the wallet.
+            // A cropped shop and an expanded replay timeline both hide
+            // the title strip. Neither can prove a refresh or a purchase.
             // Do not leave a prior visible shop in the preview or its caches.
             self.cache.data.shop.clear();
             self.cache.data.strip = Default::default();
+            self.fast = shop::Shop::default();
             self.cache.data.economy = readouts::Economy {
                 hp: self.cache.data.economy.hp,
                 ..Default::default()
@@ -1218,7 +1224,10 @@ impl Reader {
         let pc = self.cache.data.pc;
         // The wide scan can still identify the layout. Without a measured
         // rail, only the centred, plain numeric label can authorize spending.
-        if pc && (rail.is_some() || (matches!(mode, ScanMode::Game { .. }) && !replay)) {
+        if pc
+            && !hidden_shop
+            && (rail.is_some() || (matches!(mode, ScanMode::Game { .. }) && !replay))
+        {
             self.cache.refresh_pc_gold(&src, rail);
         }
         if self
@@ -1325,6 +1334,7 @@ impl Reader {
                     self.cache.data.height = h;
                     self.cache.data.pc = pc;
                     self.cache.data.replay = replay;
+                    self.cache.obscured_shop = hidden_shop;
                 }
             }
             if self.mismatch.is_some() {

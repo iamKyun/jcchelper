@@ -144,7 +144,9 @@ fn pixels(image: &image::RgbaImage) -> Pixels<'_> {
 fn locate(reader: &mut Reader, src: &Pixels) {
     reader.cache.data.width = src.width;
     reader.cache.data.height = src.height;
-    reader.cache.data.strip.rail = rail::locate(src);
+    let row = rail::locate(src);
+    reader.cache.obscured_shop = row.is_some_and(rail::Rail::labels_cut);
+    reader.cache.data.strip.rail = row.filter(|_| !reader.cache.obscured_shop);
     reader.reset_fast_cache();
 }
 

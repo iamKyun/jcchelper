@@ -47,7 +47,10 @@ pub(super) fn plain_wallet(b: &Pixels) -> Option<u16> {
 pub(super) fn desktop_gold(b: &Pixels, rail: Rail) -> Option<u16> {
     // Keep the bright glint above the wallet and the lower rim out of the
     // digit components. A joined glint can otherwise hide the units column.
-    let dx = rail.wallet_shift();
+    let dx = rail.wallet_shift(b.width, b.height);
+    // The compact wallet moves with the enlarged shop, even if its top
+    // crosses the usual height threshold by just one pixel.
+    let layout = Wallet::from_row(rail.edge, dx);
     let r = Region(
         541 + dx,
         rail.line(-34, true),
@@ -76,7 +79,7 @@ pub(super) fn desktop_gold(b: &Pixels, rail: Rail) -> Option<u16> {
         if b.width < 1600 && !intact_ones(b, r, cut, &digits) {
             continue;
         }
-        seen[i] = wallet_number(&digits, b.width, rail.edge);
+        seen[i] = layout.read(&digits, b.width);
         if i == 3 && seen[0].is_some() && seen[..4].iter().all(|n| n == &seen[0]) {
             return seen[0];
         }
@@ -163,45 +166,69 @@ fn split_wallet(b: &Pixels, r: Region, cut: u8) -> Option<Vec<(usize, u16)>> {
     Some(vec![(l, read(l, m)?), (m, read(m, r)?)])
 }
 
-fn wallet_number(digits: &[(usize, u16)], width: usize, edge: u16) -> Option<u16> {
-    let value = parse(digits, 999)?;
-    // Positions within the wallet in ten-thousandths of client width. In
-    // this centred label one more digit moves the left edge half a pitch.
-    // The compact PC layout is shifted right, and a leading 1 is narrower.
-    let compact = if edge > 858 { 26 } else { 0 };
-    let leading = if digits[0].1 == 1 { 8 } else { 0 };
-    // The smaller HUD shifts centred digits slightly to the left even at
-    // 1080p. Keep the units column of a two-digit price outside this range.
-    let inset = match (width, digits.len(), edge) {
-        (..=1366, 1, _) => 6,
-        (_, 1, 852..=858) => 9,
-        _ => 0,
-    };
-    let expected = 85 + compact + leading - 27 * digits.len() - inset;
-    if digits.len() == 3 {
-        // A sparkle after the units place can also look like a 1. Check
-        // the overall advance before accepting all three components.
-        let span = (digits[2].0 - digits[0].0) * 10000 / width;
-        if !(88..=120).contains(&span) {
-            return None;
+#[derive(Clone, Copy)]
+enum Wallet {
+    Regular,
+    Small,
+    Compact,
+}
+
+impl Wallet {
+    fn from_row(edge: u16, dx: u16) -> Self {
+        match edge {
+            _ if dx > 0 || edge > 858 => Self::Compact,
+            852..=858 => Self::Small,
+            _ => Self::Regular,
         }
     }
-    let start = (digits[0].0 * 10000 + width / 2) / width;
-    let spaced = digits.windows(2).all(|pair| {
-        let advance = (pair[1].0 - pair[0].0) * 10000 / width;
-        (32..=80).contains(&advance)
-    });
-    let tolerance = match (width <= 1366, digits.len()) {
-        (true, 1) => 11,
-        (true, _) => 18,
-        _ => 13,
-    };
-    (start.abs_diff(expected) <= tolerance && spaced).then_some(value)
+
+    fn read(self, digits: &[(usize, u16)], width: usize) -> Option<u16> {
+        let value = parse(digits, 999)?;
+        // Positions within the wallet in ten-thousandths of client width. In
+        // this centred label one more digit moves the left edge half a pitch.
+        // The compact PC layout is shifted right, and a leading 1 is narrower.
+        let offset = if matches!(self, Self::Compact) { 26 } else { 0 };
+        let leading = if digits[0].1 == 1 { 8 } else { 0 };
+        // The smaller HUD shifts centred digits slightly to the left even at
+        // 1080p. Keep the units column of a two-digit price outside this range.
+        let inset = match (width, digits.len(), self) {
+            (..=1366, 1, _) => 6,
+            (_, 1, Self::Small) => 9,
+            _ => 0,
+        };
+        let expected = 85 + offset + leading - 27 * digits.len() - inset;
+        if digits.len() == 3 {
+            // A sparkle after the units place can also look like a 1. Check
+            // the overall advance before accepting all three components.
+            let span = (digits[2].0 - digits[0].0) * 10000 / width;
+            if !(88..=120).contains(&span) {
+                return None;
+            }
+        }
+        let start = (digits[0].0 * 10000 + width / 2) / width;
+        let spaced = digits.windows(2).all(|pair| {
+            let advance = (pair[1].0 - pair[0].0) * 10000 / width;
+            (32..=80).contains(&advance)
+        });
+        let tolerance = match (width <= 1366, digits.len()) {
+            (true, 1) => 11,
+            (true, _) => 18,
+            _ => 13,
+        };
+        (start.abs_diff(expected) <= tolerance && spaced).then_some(value)
+    }
 }
 
 #[cfg(test)]
 #[test]
 fn pc_gold_needs_centred_digits_at_wallet_spacing() {
+    let wallet_number =
+        |digits: &[(usize, u16)], width, edge| Wallet::from_row(edge, 0).read(digits, width);
+    let shifted = Wallet::from_row(858, 6);
+    // A clipped coin at the left edge can resemble a 7 before a real 53.
+    assert_eq!(shifted.read(&[(1, 7), (12, 5), (22, 3)], 1920), None);
+    assert_eq!(shifted.read(&[(12, 5), (22, 3)], 1920), Some(53));
+    assert_eq!(shifted.read(&[(7, 1), (17, 1), (27, 8)], 1920), Some(118));
     assert_eq!(wallet_number(&[(12, 7)], 1920, 849), Some(7));
     assert_eq!(wallet_number(&[(6, 3), (17, 4)], 1920, 849), Some(34));
     assert_eq!(

@@ -453,6 +453,16 @@ impl Reader {
     // Only the capture thread owns the cache. A reply is read here, under a
     // fresh, matching strip, never posted from a Windows OCR callback.
     pub(crate) fn quick_probe(&mut self, b: &Pixels, pc: bool, queue: &Supplements) -> Probe {
+        if self.cache.obscured_shop {
+            self.fast = Shop::default();
+            return Probe {
+                strip: Strip {
+                    pc,
+                    ..Default::default()
+                },
+                filled: false,
+            };
+        }
         let size = (b.width, b.height, pc);
         let rail = self.cache.data.strip.rail.filter(|_| {
             pc && self.cache.data.width == b.width

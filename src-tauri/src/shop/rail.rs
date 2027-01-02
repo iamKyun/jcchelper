@@ -34,20 +34,50 @@ impl Rail {
 
     pub(super) fn name_band(self, band: bool) -> (u16, u16) {
         let card = self.card_height();
-        (
-            self.line(card * 747 / 1000, band),
-            self.line(card * 890 / 1000, band),
-        )
+        let offset = card * 747 / 1000;
+        let mut start = self.line(offset, band);
+        let end = self.line(card * 890 / 1000, band);
+        let mut span = end - start;
+        if let Some(c) = self.clipped {
+            // Rounding the row to thousandths and then into the short
+            // band can remove the first pixel of a name. Use the actual
+            // measured top as an upper bound on the start of the crop.
+            let origin = if band { c.full_height * 730 / 1000 } else { 0 };
+            let first = self.top as usize - origin + c.full_height * offset as usize / 1000;
+            let height = c.full_height - origin;
+            let last_start = ((first + 1) * 1000 - 1) / height;
+            start = start.min(last_start as u16);
+            // Keep the band height tied to the card, not to rounding on
+            // either edge. A stray row of gold trim can join the text.
+            let title = c.full_height * (card * 890 / 1000 - offset) as usize / 1000;
+            span = span.min((((title + 1) * 1000 - 1) / height) as u16);
+        }
+        (start, start + span)
     }
 
     pub(super) fn card_height(self) -> i32 {
         i32::from(self.clipped.map_or(1000 - self.edge, |c| c.card_height))
     }
 
+    // A displaced row is still a shop even when its labels are outside
+    // the capture. Do not ask the legacy reader to guess their positions.
+    pub(in crate::reader) fn labels_cut(self) -> bool {
+        self.clipped.is_some_and(|c| {
+            let visible = 1000 - self.edge;
+            c.card_height.saturating_sub(visible) > 18 || c.card_height * 88 / 100 > visible
+        })
+    }
+
     // The compact wallet already includes a small inset. Move the reading
     // window by the remaining measured horizontal displacement only.
-    pub(in crate::reader) fn wallet_shift(self) -> u16 {
-        if self.clipped.is_some() {
+    pub(in crate::reader) fn wallet_shift(self, width: usize, band_height: usize) -> u16 {
+        // A fully visible shifted row needs the same horizontal inset,
+        // but only when the spacing and widescreen aspect also match.
+        if self.clipped.is_some()
+            || (self.centers[2] >= 578
+                && (107..=111).contains(&self.grid().1)
+                && crate::viewport::wide(width, band_height * 1000 / 270))
+        {
             (self.centers[2] as u16).saturating_sub(574)
         } else {
             0
@@ -321,14 +351,14 @@ fn from_gaps(w: usize, h: usize, top: usize, gaps: [i32; 4]) -> Option<Rail> {
     // padding. Derive the card height from the measured spacing, not from
     // the truncated remainder. Never extrapolate a missing nameplate.
     let measured = (pitch * 780. / h as f32).round() as u16;
-    let clipped = (crate::viewport::wide(w, h)
-        && centers[2] >= 578
-        && (14..=18).contains(&measured.saturating_sub(visible))
-        && measured * 88 / 100 <= visible)
-        .then_some(Clipped {
-            full_height: h,
-            card_height: measured,
-        });
+    let cut = measured.saturating_sub(visible);
+    // The shifted layout has a taller row. Let its measured pitch
+    // determine both title baselines, even when only padding is missing.
+    let shifted = crate::viewport::wide(w, h) && centers[2] >= 578 && cut >= 3;
+    let clipped = shifted.then_some(Clipped {
+        full_height: h,
+        card_height: measured,
+    });
     Some(Rail {
         top: top as i32,
         edge,
@@ -361,9 +391,9 @@ mod tests {
         let r = from_gaps(1920, 1080, 935, [802, 1011, 1219, 1427]).unwrap();
         assert_eq!(r.edge, 866);
         assert_eq!(r.card_height(), 150);
-        assert_eq!(r.wallet_shift(), 7);
-        assert_eq!(r.name_band(false), (978, 999));
-        assert_eq!(r.name_band(true), (918, 996));
+        assert_eq!(r.wallet_shift(1920, 292), 7);
+        assert_eq!(r.name_band(false), (977, 998));
+        assert_eq!(r.name_band(true), (917, 995));
         for band in [true, false] {
             let area = r.retry_region(band);
             assert_eq!((area.1, area.3), r.name_band(band));
@@ -379,12 +409,35 @@ mod tests {
         for top in 1240..=1248 {
             let rail = from_gaps(2560, 1440, top, [1014, 1285, 1556, 1827]).unwrap();
             assert!(rail.clipped.is_none());
-            assert_eq!(rail.wallet_shift(), 0);
+            assert_eq!(rail.wallet_shift(2560, 389), 0);
         }
         let high = from_gaps(1920, 1080, 918, [802, 1010, 1218, 1426]).unwrap();
         assert!(high.clipped.is_none());
-        let cut = from_gaps(1920, 1080, 955, [802, 1010, 1218, 1426]).unwrap();
-        assert!(cut.clipped.is_none());
+        assert_eq!(high.wallet_shift(1920, 292), 6);
+        assert_eq!(high.wallet_shift(1920, 324), 0);
+    }
+
+    #[test]
+    fn shifted_shop_follows_the_top_until_the_title_is_cut_off() {
+        let gaps = [802, 1011, 1219, 1427];
+        for top in 921..=937 {
+            let r = from_gaps(1920, 1080, top, gaps).unwrap();
+            assert!(!r.labels_cut());
+            assert_eq!(r.card_height(), 150);
+            let full = r.name_band(false).0 as usize * 1080 / 1000;
+            let fast = 788 + r.name_band(true).0 as usize * 292 / 1000;
+            // Full-height thousandths skip one out of every 13 or 14
+            // screen lines at 1080p. Include that line, never cut it off.
+            assert_eq!(fast, top + 120);
+            let (a, z) = r.name_band(true);
+            let height = (z - a) as usize * 292 / 1000;
+            assert!((21..=22).contains(&height));
+            assert!((fast - 1..=fast).contains(&full));
+            assert_eq!(r.wallet_shift(1920, 292), 7);
+        }
+        for top in 938..=955 {
+            assert!(from_gaps(1920, 1080, top, gaps).unwrap().labels_cut());
+        }
     }
 
     #[test]
