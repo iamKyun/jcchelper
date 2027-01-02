@@ -619,6 +619,12 @@ const Timeline=(()=>{
       else if(!b.combat&&r.matched.length>=2)append('compare','阵容参考 · '+r.c.name,'已持有 '+r.matched.length+' 名阵容弈子');
       return;
     }
+    if(plan.awaitingHex){
+      previous=b;
+      current.dataset.summary=plan.awaitingHex.title;
+      append('local',plan.awaitingHex.title,plan.awaitingHex.detail);
+      return;
+    }
     const relevant=plan.task?.reading||r.matched.length||r.overlap.length||r.gears.length||r.common.length||b.lock||r.buying.length;
     const targets=r.offer?.targets||[];
     const moving=plan.quest?.path?.length&&plan.play.transfer;

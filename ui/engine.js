@@ -204,6 +204,12 @@
     return {loose:loose*(late?.7:.55),bonus:bonus+kit*(early?.12:late?.025:.06),
       missing:.3*(1-Math.min(1,kit)*lead),note};
   }
+  // Candidate tiles are not owned augments. Unknown ids cannot unlock a guide.
+  function missingConditions(db,c,b){
+    const selected=b.augments||[];
+    return (c.conditions||[]).filter(t=>!selected.includes(String(t.value))||
+      t.type==='hex'&&!db.hex?.[t.value]?.trim());
+  }
   function rank(db,board,options={}) {
     const funds=tempo.funds(db,board);
     const have = new Set(board.units || []);
@@ -264,7 +270,7 @@
       const contested=competition(c,board.rivals,board.round);
       const pressure=contested.reduce((n,r)=>n+r.pressure,0);
       const selected=board.augments||[];
-      const required=c.conditions.filter(t=>!selected.includes(String(t.value)));
+      const required=missingConditions(db,c,board);
       const common=selected.filter(id=>c.augments?.includes(db.hex[id]));
       const discount=(Number.isFinite(c.sampleCount)&&c.sampleCount<50?.05:0)+(required.length?.085:0);
       let score=hasBoard ? fit*.76+stats*.16+shopScore*.08-discount : stats-discount;
@@ -561,7 +567,7 @@
     const all=rank(db,{}, {sort:sort==='fit'?'pick':sort});
     return {min,rows:all.filter(r=>onChart(r.c,min))};
   }
-  const api={levelCost:tempo.levelCost,leaderboard,onChart,profile:c=>strategy.profile(api,c),openingPlan,splitShares,resolveCode,customTeam,recruits,reconsider,possible,route,age,damage,rivalAge,scoutedCopies,rank,stabilize,playable,core,unique,gear,allocateGear,choose,transition,competition,shopOffer,shopCost,priceFilters,shopRates,readPieces,verifiedPosition,verifiedStar,unnamedStars,mergeInfo,mergeStar,mergePriority,mergeLabel,hasMerge,benchFull};
+  const api={levelCost:tempo.levelCost,leaderboard,onChart,profile:c=>strategy.profile(api,c),openingPlan,splitShares,resolveCode,customTeam,recruits,reconsider,possible,route,age,damage,rivalAge,scoutedCopies,rank,missingConditions,stabilize,playable,core,unique,gear,allocateGear,choose,transition,competition,shopOffer,shopCost,priceFilters,shopRates,readPieces,verifiedPosition,verifiedStar,unnamedStars,mergeInfo,mergeStar,mergePriority,mergeLabel,hasMerge,benchFull};
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   else root.Engine=api;
 })(globalThis);

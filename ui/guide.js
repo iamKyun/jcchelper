@@ -104,7 +104,7 @@ const Guide=(()=>{
       buildIndex=choices.reduce((best,p,i)=>overlap(p)>overlap(choices[best])?i:best,0);
     }
     if(!choices[buildIndex])buildIndex=0;
-    const p=choices[buildIndex];
+    const p=choices[buildIndex],eligible=!E.missingConditions(db,c,b).length;
     const current=E.unique(p.heroes.map(h=>h.heroBaseId)).filter(id=>heroes[id]);
     const previous=c.steps[stepIndex-1]?.builds[0]?.heroes.map(h=>h.heroBaseId)||[];
     const next=c.steps[stepIndex+1]?.builds[0]?.heroes.map(h=>h.heroBaseId)||E.playable(c).map(h=>h.heroId);
@@ -114,7 +114,7 @@ const Guide=(()=>{
     const info=(p.avgPlacement!=null?'均排 '+p.avgPlacement.toFixed(2):p.winRate!=null?'阶段胜率 '+p.winRate.toFixed(1)+'%':'')+' · '+num(p.sampleCount)+' 局'+(p.sampleCount<50?'（小样本）':'');
     $('#stage').innerHTML='<div class="quick">'+c.steps.map((lv,i)=>action('stage','people',lv.peopleNum+' 人口',i,'filter '+(i===stepIndex?'active':''),lv.peopleNum)).join('')+'</div>'+
       '<div class="routeBox"><div class="quick">'+choices.map((_,i)=>action('plan','layers','方案 '+(i+1),i,'filter '+(i===buildIndex?'active':''),i+1)).join('')+'<span class="spacer"></span><span class="smallnote">'+info+'</span></div>'+
-      '<div class="lineup">'+current.map(id=>face(heroes[id],b.units.includes(id),b.shop.includes(id))).join('')+'</div>'+
+      '<div class="lineup">'+current.map(id=>face(heroes[id],b.units.includes(id),eligible&&b.shop.includes(id))).join('')+'</div>'+
       (b.units.length?'<p>当前还缺　<span id="needAtStage">'+line(need)+'</span></p>':previous.length?'<p>本档补入　'+line(current.filter(id=>!previous.includes(id)))+'</p>':'')+
       '<p><span class="routeLabel">阵容对比</span>转到'+(c.steps[stepIndex+1]?c.steps[stepIndex+1].peopleNum+' 人口':'目标阵容')+'　'+(enter.length?'补 '+line(enter):'保持现有弈子')+(out.length?'　可换下 '+line(out):'')+'</p>'+
       '<details><summary>过渡站位</summary>'+grid(p.heroes)+'</details></div>';
@@ -208,17 +208,18 @@ const Guide=(()=>{
     const nextShop=b.shop.join(',');
     const commentary=SeasonBook.guide(db,c);
     const team=Coach.current()?.r;
-    const currentPhase=commentary&&Coach.inGame()&&Coach.matchReady()&&!auto.roundHeld&&
-      team?.c.compId===c.compId&&team.required?.length===0?SeasonBook.guidePhase(b.round):'';
     const active=playing?Coach.current():null;
-    const routeKey=active?JSON.stringify([active.play.adjustment,active.play.adapt?.seek,active.play.tempo.roll,active.route.target,active.route.focus,!!active.play.tempo.purchase]):'';
+    const waiting=!!active?.awaitingHex||E.missingConditions(db,c,b).length>0;
+    const currentPhase=commentary&&!waiting&&Coach.inGame()&&Coach.matchReady()&&!auto.roundHeld&&
+      team?.c.compId===c.compId&&team.required?.length===0?SeasonBook.guidePhase(b.round):'';
+    const routeKey=active&&!waiting?JSON.stringify([active.play.adjustment,active.play.adapt?.seek,active.play.tempo.roll,active.route.target,active.route.focus,!!active.play.tempo.purchase]):'';
     const saved=Roster.source(c);
-    const key=JSON.stringify([artRev,playing,currentPhase,commentary,c.compId,Mains.has(c),Mains.pinned(c),c.archive?.updated,saved?.archive.updated,b.lock,b.units,!!b.shop.length,b.traits,b.economy.level,Season.forComp(c,b),b.tours,
+    const key=JSON.stringify([artRev,playing,waiting,active?.awaitingHex?.title,currentPhase,commentary,c.compId,Mains.has(c),Mains.pinned(c),c.archive?.updated,saved?.archive.updated,b.lock,b.units,!!b.shop.length,b.traits,b.economy.level,Season.forComp(c,b),b.tours,
       c.archive?.favorite,c.archive?.pinned]);
     if(!fresh&&lastView===key&&lastData===db){
       if(playing){
         Match.paint(active);
-        updateAdvice(active);
+        if(!waiting)updateAdvice(active);
         const hint=$('#compRoute');
         if(hint&&hint._route!==routeKey){
           const open=hint.querySelector('.reason')?.open;
@@ -230,7 +231,7 @@ const Guide=(()=>{
         shopKey=nextShop;
         for(const tile of $$('#guideScroll .lineup .hero')){
           const id=tile.dataset.id,buy=tile.querySelector('.tick.buy');
-          const available=b.shop.includes(id)&&!b.units.includes(id);
+          const available=!waiting&&b.shop.includes(id)&&!b.units.includes(id);
           if(!available)buy?.remove();
           if(available&&!buy)tile.querySelector('.face').insertAdjacentHTML('beforeend','<span class="tick buy">+</span>');
         }
@@ -268,11 +269,11 @@ const Guide=(()=>{
         '<div class="guideActions">'+action('detail','book','在阵容库查看详情',c.compId,'text',null,'阵容详情')+
         (locked&&c.archive?edit:'')+forget+
         (mine&&locked?'':lockAction)+'</div>';
-      const chips=units.map(h=>face(h,b.units.includes(h.heroId),b.shop.includes(h.heroId),h.isCarry)).join('');
-      const tasks=missions(c,b,active);
+      const chips=units.map(h=>face(h,b.units.includes(h.heroId),!waiting&&b.shop.includes(h.heroId),h.isCarry)).join('');
+      const tasks=waiting?'':missions(c,b,active);
       const phaseText=currentPhase&&commentary[currentPhase];
       const reference=phaseText?SeasonBook.guideHTML({[currentPhase]:phaseText},esc,currentPhase):'';
-      const hasRoute=(playing||b.lock||b.units.length)&&!c.imported&&(!c.archive||c.steps?.length);
+      const hasRoute=!waiting&&(playing||b.lock||b.units.length)&&!c.imported&&(!c.archive||c.steps?.length);
       wrap.innerHTML=(playing?'<section id="matchPanel" aria-label="本局决策"></section>':'')+
         '<div class="gameGroup guideSummary"><div class="lineup">'+chips+'</div></div>'+
         (tasks?'<div class="gameGroup guidePlay">'+tasks+'</div>':'')+
@@ -292,11 +293,11 @@ const Guide=(()=>{
         Mains.button(c)+lockAction+(c.archive?'':copyButton(c,true))+'</div>';
       wrap.innerHTML='<div class="guideSummary"><div class="row">'+stats(c)+
         (c.imported?'':'<span class="smallnote">'+(Number.isFinite(c.sampleCount)?num(c.sampleCount)+' 局'+(c.sampleCount<50?' · 小样本':''):'攻略阵容')+'</span>')+'</div>'+
-        '<div class="lineup">'+units.map(h=>face(h,b.units.includes(h.heroId),b.shop.includes(h.heroId),h.isCarry)).join('')+'</div>'+
+        '<div class="lineup">'+units.map(h=>face(h,b.units.includes(h.heroId),!waiting&&b.shop.includes(h.heroId),h.isCarry)).join('')+'</div>'+
         traitsHTML(c,b,true)+(c.conditions.length?'<div class="guideFlag">需强化　'+esc(requirements(c))+'</div>':'')+
         (chase.length?'<div class="guideFlag">追三星　'+esc(names(chase))+'</div>':'')+'</div>'+
         '<div class="guideColumns"><div class="guidePlay">'+Roster.notes(c,section)+
-        guideCommentary(c,notes)+missions(c,b,active)+(c.archive&&(!c.archive.carry||Season.blueprint95(db,c))?'':section('运营思路','本地推算',true)+'<div id="compRoute">'+planHint(c,b,playing,opening)+'</div>')+
+        guideCommentary(c,notes)+(waiting?'':missions(c,b,active))+(waiting||c.archive&&(!c.archive.carry||Season.blueprint95(db,c))?'':section('运营思路','本地推算',true)+'<div id="compRoute">'+planHint(c,b,playing,opening)+'</div>')+
         (c.imported?'':c.steps?.length?section('过渡与变阵','对局样本')+'<div id="stage"></div>':
           opening?section(opening.ids.length+' 人口过渡','DataTFT 攻略示意')+grid(c.opening):'')+'</div>'+
         '<div class="guideBuild">'+(c.archive?Roster.positions(c,section,grid,equipment):c.imported?'':section('成型站位','DataTFT')+guideBoard(c)+equipment(c,units))+

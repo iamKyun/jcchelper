@@ -191,6 +191,9 @@ impl View {
 #[derive(Default)]
 struct State {
     serial: u64,
+    // Board and dispatch order which supplied the currently watched shop IDs.
+    // Fast strips can inherit that list without extending the board's validity.
+    target_source: Option<(u64, u64)>,
     publication: u64,
     focus_epoch: u64,
     view: View,
@@ -229,6 +232,7 @@ impl State {
     }
 
     fn invalidate(&mut self) {
+        self.target_source = None;
         self.shop_timing = None;
         self.approved = None;
         self.cues.invalidate();
@@ -871,9 +875,41 @@ impl Hub {
     }
     fn paint_targets(&self, v: &Value, db: &Value, from_client: bool) {
         let mut s = self.state.lock().unwrap();
-        if v["serial"].as_u64() != Some(s.serial) {
+        let Some(serial) = v["serial"].as_u64() else {
+            return;
+        };
+        let order = v["targetOrder"].as_u64().unwrap_or_default();
+        let inherited = s.target_source.filter(|(source, _)| *source == serial);
+        if order > 0 && inherited.is_some_and(|(_, seen)| seen >= order) {
             return;
         }
+        if serial != s.serial {
+            // While the native strip is ahead, a newly locked conditional
+            // lineup can cancel its own inherited targets. A stale message
+            // must never supply new text, actions, or clear a newer plan.
+            if v["waitingForHex"] == true
+                && !s.full_read
+                && order > 0
+                && inherited.is_some_and(|(_, seen)| seen > 0)
+                && !s.view.plan.round.is_empty()
+                && v["round"] == s.view.plan.round
+                && s.board
+                    .as_ref()
+                    .is_some_and(|b| b.round.as_ref() == Some(&s.view.plan.round))
+            {
+                s.roll = None;
+                s.cues.invalidate();
+                s.target_source = None;
+                s.view.plan = Plan {
+                    heading: "核对阵容中".into(),
+                    suppress_markers: true,
+                    ..Plan::default()
+                };
+                self.signal();
+            }
+            return;
+        }
+        s.target_source = Some((serial, order));
         let icon = |key: &str| {
             v[key]
                 .as_str()

@@ -61,7 +61,8 @@ const Lineup=(()=>{
     $('#lineupSave').hidden=!team?.imported;
     $('#lineupTitle').textContent=share?.split('#')[1]||'玩家分享';
     $('#lineupApply').disabled=!team||!!pending;
-    $('#lineupInfo').textContent=note||(team?(team.imported?'核对 '+team.heroes.length+' 人 · 点击头像选主 C':team.name+' · '+E.playable(team).length+' 人'):error);
+    const required=team?.conditions?.some(t=>t.type==='hex')?' · 需强化「'+requirements(team)+'」':'';
+    $('#lineupInfo').textContent=note||(team?(team.imported?'核对 '+team.heroes.length+' 人 · 点击头像选主 C':team.name+' · '+E.playable(team).length+' 人'+required):error);
     $('#lineupFaces').innerHTML=team?E.playable(team).map((h,i)=>team.imported?
       '<button type="button" data-carry="'+i+'" aria-label="'+esc(h.heroName)+(i?' · 设为主 C':' · 当前主 C')+'">'+image('h',h.heroId)+'</button>':
       image('h',h.heroId)).join(''):'';

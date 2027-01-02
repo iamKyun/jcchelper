@@ -302,13 +302,16 @@ const Match=(()=>{
     const phase=state.held?'上次读盘':b.draft?'选秀':choosing?'强化选择':b.combat?'战斗中':b.rolling?'商店刷新':'备战';
     const sea=plan.quest?.remix;
     const owned=r.matched.length+Number(!!sea&&b.units.includes('7552')),total=E.playable(r.c).length+Number(!!sea);
-    const tactics=Timeline.tactics(plan.quest?.path?.length?{...plan.play,transfer:null}:plan.play);
+    const wait=plan.awaitingHex;
+    const tactics=!wait&&Timeline.tactics(plan.quest?.path?.length?{...plan.play,transfer:null}:plan.play);
     const progress=!b.lock&&(choosing||b.draft)?'':'<div class="matchCount"><strong>'+(plan.quest?'成型 ':'已持有 ')+owned+' / '+total+'</strong>'+
       '<progress aria-label="目标阵容持有进度" max="'+total+'" value="'+owned+'"></progress></div>';
     const html='<div class="matchHeader"><small>'+esc([b.round,phase].filter(Boolean).join(' · '))+'</small>'+
       progress+'</div>'+
       (plan.play.preference?'<details class="matchMemory"><summary>'+icon('book')+'教练记忆</summary><p>'+esc(plan.play.preference)+'</p></details>':'')+
-      (choosing?hexes(plan):b.draft?loadout(plan.play,true):decision(plan)+scoutNote(plan.scout)+(tactics.childElementCount?tactics.outerHTML:'')+moves(plan)+synergy(plan)+directions(plan)+
+      (wait?'<section class="matchPivot"><div><b>'+esc(wait.title)+'</b><p>'+esc(wait.detail)+'</p></div>'+
+        Coach.confirmRequired(wait)+'</section>':
+        choosing?hexes(plan):b.draft?loadout(plan.play,true):decision(plan)+scoutNote(plan.scout)+(tactics.childElementCount?tactics.outerHTML:'')+moves(plan)+synergy(plan)+directions(plan)+
         '<div class="matchTools">'+(plan.quest?.dynamic||sea&&(!plan.quest.ready||plan.play.transfer)?'':tracking(plan))+loadout(plan.play,false)+deployment(plan)+'</div>');
     container.classList.toggle('refreshing',Coach.refreshing());
     const markShown=()=>{

@@ -439,6 +439,75 @@ fn merged_holdings_retire_the_other_copy_even_when_a_newer_shop_overtakes() {
 }
 
 #[test]
+fn unmet_augment_replaces_the_active_shop_window_and_stays_silent() {
+    let (hub, mut f, db, mut prior) = scene("pair");
+    full(&hub, &f, &db, &mut prior);
+    assert!(hub.state.lock().unwrap().roll.is_some());
+    f.strip.ids[1] = Some("4569".into());
+    assert_eq!(marks(&probe(&hub, &f.strip)).len(), 1);
+    let serial = hub.prime(publish(&hub, &f.strip), &f, None);
+    let pending = json!({
+        "serial":serial, "season":19, "round":f.round, "heading":"核对阵容强化",
+        "step":"待核对强化 · 他是电 他是光", "targets":[], "hints":[],
+        "fieldMarks":false, "rollHold":true, "brief":{"phase":"待核对"}
+    });
+    hub.receive_targets(&pending, &db);
+    let v = view(&hub);
+    assert_eq!(v.plan.step, pending["step"].as_str().unwrap());
+    assert!(v.plan.watch_ids.is_empty() && marks(&v).is_empty());
+    assert!(v.plan.board_mark.is_none() && v.plan.tactics.pace.is_none());
+    assert!(v.plan.focus.offer.is_none());
+    {
+        let mut state = hub.state.lock().unwrap();
+        assert!(state.roll.is_none());
+        assert!(state.take_cue(serial, &v, true, Instant::now()).is_none());
+    }
+    f.strip.ids[4] = Some("4569".into());
+    let changed = probe(&hub, &f.strip);
+    assert!(marks(&changed).is_empty() && changed.plan.focus.offer.is_none());
+}
+
+#[test]
+fn unmet_augment_withdraws_only_the_watch_list_inherited_by_the_quick_strip() {
+    let (hub, mut f, db, mut prior) = scene("pair");
+    prior["targetOrder"] = json!(7);
+    full(&hub, &f, &db, &mut prior);
+    let mut withdrawn = json!({
+        "serial":prior["serial"], "targetOrder":6, "round":f.round, "waitingForHex":true,
+        "heading":"不采纳旧画面内容", "step":"不要沿用", "targets":prior["targets"]
+    });
+    // A late cancellation on the same board may not erase a later selection.
+    hub.receive_targets(&withdrawn, &db);
+    assert!(hub.state.lock().unwrap().roll.is_some());
+    f.strip.ids[1] = Some("4569".into());
+    assert_eq!(marks(&probe(&hub, &f.strip)).len(), 1);
+    hub.receive_targets(&withdrawn, &db);
+    assert_eq!(marks(&view(&hub)).len(), 1);
+    withdrawn["targetOrder"] = json!(8);
+    withdrawn["round"] = json!("2-1");
+    hub.receive_targets(&withdrawn, &db);
+    assert_eq!(marks(&view(&hub)).len(), 1);
+    withdrawn["round"] = json!(f.round);
+    hub.receive_targets(&withdrawn, &db);
+    let v = view(&hub);
+    assert!(marks(&v).is_empty() && hub.state.lock().unwrap().roll.is_none());
+    assert!(v.plan.step.is_empty() && v.plan.targets.is_empty() && v.plan.watch_ids.is_empty());
+    assert_eq!(v.plan.heading, "核对阵容中");
+    assert!(v.plan.suppress_markers);
+    // A fresh board grants the new direction its own watch list. Neither the
+    // previous withdrawal nor its late reply can revoke or restore targets.
+    f.strip.ids[1] = Some("1551".into());
+    prior["targetOrder"] = json!(9);
+    full(&hub, &f, &db, &mut prior);
+    assert_ne!(prior["serial"], withdrawn["serial"]);
+    assert!(hub.state.lock().unwrap().roll.is_some());
+    f.strip.ids[1] = Some("4569".into());
+    assert_eq!(marks(&probe(&hub, &f.strip)).len(), 1);
+    hub.receive_targets(&withdrawn, &db);
+    assert_eq!(marks(&view(&hub)).len(), 1);
+}
+
+#[test]
 fn disabling_quick_reads_withdraws_pending_badges_instead_of_relighting_them() {
     let (hub, mut f, db, mut raw) = scene("pair");
     full(&hub, &f, &db, &mut raw);

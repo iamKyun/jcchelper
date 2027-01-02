@@ -10,7 +10,7 @@ const Coach=(()=>{
   let chosenHero=-1,slot=0,category='基础装备',sample=[],totalLearned=null;
   let custom,lock,inventory,augments,choices,rivals,confirmed,traitFocus;
   const taskLog=Season.tracker(),returnPlan=Smeech.returns(),watch=new Set();
-  let dirty=false,events=[],history=[],serial=0;
+  let dirty=false,events=[],history=[],serial=0,targetOrder=0;
   const watching=id=>watch.has(id);
   let rollWindow=null,observedTraits=null,scoutRequest=0,scoutSession=0;
   const intel=Tempo.scouting(),teamChoices=TeamChoice.tracker(),scoutTurns=ScoutTurn.tracker();
@@ -124,11 +124,12 @@ const Coach=(()=>{
   // visible layer. These counters live just for this match, never in storage.
   function markState(plan){
     const hud=$('#hudEnabled').checked,enabled=$('#fieldMarks').checked;
-    const summary=!hud?'需开启置顶':!enabled?'':!config.enabled?'本地提示':
+    const waiting=last?.awaitingHex&&onBoard()?last.awaitingHex:null;
+    const summary=!hud?'需开启置顶':!enabled?'':waiting?'待核对强化':!config.enabled?'本地提示':
       shownCount?'本局已标 '+shownCount+' 次':!last||!onBoard()?'等待棋盘':
       plan?.mark?'等待显示':'本局未标';
     const reason=!hud?'开启 AI 置顶后，浮层会跟随游戏窗口。':!enabled?'浮层已关闭。':
-      !config.enabled?'实时 AI 未开启，仅显示本地基础提示。':
+      waiting?waiting.title+'，已暂停来牌提示和浮层标记。':!config.enabled?'实时 AI 未开启，仅显示本地基础提示。':
       !last||!onBoard()?'等待前台的己方棋盘。':hasManualInput()?'手动校正期间暂停 AI 标记。':
       last.b.combat?'战斗中暂时收起浮层。':last.b.rolling?'正在核对新商店。':
       plan?.mark&&lastShown!==plan.markRequest?'已核对建议，等待游戏窗口显示。':
@@ -141,15 +142,29 @@ const Coach=(()=>{
     const plan=overlayPlan();
     markState(plan);
     if(!native)return;
-    if(!plan)return;
+    if(!plan){
+      // A quick shop read can overtake a manual lock. Retire only the
+      // inherited watch list; the next full board owns all new advice.
+      if(last?.awaitingHex&&dirty&&live&&source==='live'&&validFrame()&&!TargetScan.pending)
+        send('targets',{serial,targetOrder:++targetOrder,round:last.b.round,waitingForHex:true,
+          heading:'核对阵容中',targets:[],hints:[],fieldMarks:false,rollHold:true});
+      return;
+    }
     if(realtime()&&$('#hudEnabled').checked&&secondsLeft()>8){
       plan.decisionToken=agenda.expect(Outlook.waiting(last,plan),serial,plan.decisionToken);
     }
-    send('targets',plan);
+    send('targets',{...plan,targetOrder:++targetOrder});
   }
   function overlayPlan(){
     if(!last||!onBoard())return;
     const {b,r,route,task,recruits,picks,swap,play,quest}=last,targets=[],hints=[];
+    if(last.awaitingHex){
+      // Replacing the complete target list also withdraws fast shop hints,
+      // sale markers and any rolling window from the previous direction.
+      const {title,detail}=last.awaitingHex;
+      return {serial,title:r.c.name,round:b.round,season:db.set,waitingForHex:true,heading:'核对阵容强化',step:title,ai:'',
+        brief:{phase:'待核对',why:detail},targets,hints,fieldMarks:false,rollHold:true};
+    }
     const heading=quest?.phase==='凑齐羁绊'&&quest.value!=null?'史密奇 · '+quest.count+' 羁绊':
       quest?.line||(play.transition.phase?play.transition.phase+' · '+(play.transition.carry?label(play.transition.carry):r.c.name):
         (b.lock?'已锁定 · ':'推荐 · ')+r.c.name);
@@ -405,9 +420,42 @@ const Coach=(()=>{
     const include=extra&&extra!==primary&&[...primary,...extra].length<=320;
     return JSON.stringify([r.c.compId,phase,primary,include?extra:'']);
   }
+  // A share code chooses a roster. It cannot confirm what the player picked.
+  // A real candidate panel can identify the slot but still grants no action.
+  function waitingForHex(b,r){
+    if(!r)return;
+    const ids=E.unique(E.missingConditions(db,r.c,b).filter(t=>t.type==='hex').map(t=>String(t.value)));
+    if(!ids.length)return;
+    const panel=auto.choices||[];
+    const fresh=live&&source==='live'&&state?.board?.match&&!state.held&&!dirty&&!TargetScan.pending&&
+      !b.combat&&!b.rolling&&!b.draft&&!auto.roundHeld&&Tempo.turn(b.round)&&Date.now()-state.time<=6500&&
+      !hasManualInput()&&panel.length===3&&panel.every((v,i)=>v===b.choices[i]);
+    const match=fresh&&ids.find(id=>db.hex[id]&&panel.includes(id)&&panel.filter(x=>db.hex[x]===db.hex[id]).length===1);
+    const id=match||ids[0],slot=match?panel.indexOf(id)+1:0;
+    const names=ids.map(k=>db.hex[k]||'指定强化').join('、');
+    const title=slot?'第 '+slot+' 项 · '+db.hex[id]:'待核对强化 · '+names;
+    const detail=slot?'目标阵容需要这项强化。选中后会自动核对，也可记为已选。':
+      '保留本局目标，确认「'+names+'」后继续。已拿到可在对局工具的强化页补记。';
+    const panelKey=slot?JSON.stringify([scoutSession,db.set,r.c.compId,b.round,slot,id,panel]):'';
+    return {id,slot,title,detail,panelKey};
+  }
+  function confirmRequired(wait){
+    return wait.slot?Actions.button('class="outline" data-coach="take" data-id="'+esc(wait.id)+
+      '" data-required="'+esc(wait.panelKey)+'"','check','记为已选 · '+db.hex[wait.id],null,'记为已选'):'';
+  }
+  function pendingPlan(b,r,rows,awaitingHex){
+    const {id,slot,title,detail}=awaitingHex;
+    const picks=slot?E.choose(db,b,r,b.choices).filter(p=>p.id===id):[];
+    const signature=JSON.stringify(['awaitingHex',db.set,db.version,b.round,r.c.compId,id,slot,title]);
+    return {b,r:{...r,offer:null,buying:[]},rows,awaitingHex,picks,primary:title,operate:detail,
+      play:{immediate:title,tempo:{},gear:{assigned:[],matches:[]}},route:{},recruits:[],records:[],
+      context:{buyable:[],events:[]},signature,reviewKey:signature};
+  }
   function plan(b,rows,commit=true){
     if(!rows.length){if(commit)teamChoices.clear();return null;}
     const r={...rows[0]};
+    const waiting=waitingForHex(b,r);
+    if(waiting)return pendingPlan(b,r,rows,waiting);
     const memory=Notebook.match(r.c,b);
     const goal=memory.find(n=>['safe','win'].includes(n.effect))?.effect;
     if(goal)b={...b,goal};
@@ -530,7 +578,7 @@ const Coach=(()=>{
     // Ashe is a transition unlock, absent from the final nine.
     if(quest?.remix&&quest.early&&b.tasks['2551']&&!goals.includes(b.tasks['2551']))goals.push(b.tasks['2551']);
     const task=quest?{...b.tasks['7552'],next:quest.step,note:quest.detail}:
-      synergy?.hint&&mission?.id===synergy.goal?{...mission,next:synergy.hint,note:synergy.hint}:
+      synergy?.hint&&mission?.id&&mission.id===synergy.goal?{...mission,next:synergy.hint,note:synergy.hint}:
       mission&&(!mission.ready||mission.reading?.fresh&&mission.next)?mission:null;
     const {tempo,transition}=play;
     const primary=lead?.score?'优先选第 '+(lead.i+1)+' 项 · '+lead.name:play.immediate;
@@ -628,7 +676,7 @@ const Coach=(()=>{
   }
   function onBoard(){return !TargetScan.pending&&!dirty&&live&&source==='live'&&validFrame();}
   function realtime(){
-    return onBoard()&&!last.b.combat&&!last.b.rolling&&!last.b.draft&&
+    return onBoard()&&!last.awaitingHex&&!last.b.combat&&!last.b.rolling&&!last.b.draft&&
       (!auto.choices?.length||last.b.choices.some(Boolean))&&Date.now()-state.time<=6500;
   }
   function secondsLeft(){
@@ -675,7 +723,8 @@ const Coach=(()=>{
     return !!(Object.keys(custom).length||inventory||choices||manual.units.length||excluded.units.length||
       excluded.shop.length||Object.keys(manual.traits).length||Object.keys(excluded.traits).length);
   }
-  function diagnosticPlan({b,r,route,play,quest,context}){
+  function diagnosticPlan({b,r,route,play,quest,context,awaitingHex}){
+    if(awaitingHex)return;
     const {upgrade,roll,budget,next}=play.tempo;
     const task=quest&&b.tasks['7552'];
     const stars=Object.fromEntries(b.pieces.filter(p=>p[1]==null&&E.verifiedStar(p,b)).map(p=>[p[0],p[2]]));
@@ -697,6 +746,20 @@ const Coach=(()=>{
     const text=currentGuide(b,rows[0]);
     if(text!==guideText){guideText=text;guideRevision++;}
     last=plan(b,rows);
+    if(last?.awaitingHex){
+      cancelPending();clearTimeout(scheduled);
+      answer=answerFor=answerChoice=lastSent=lastAiKey=report='';
+      reviewProgress=nextReview=settling=rollWindow=boardMark=null;
+      reviewedCards.clear();teamChoices.clear();scoutTurns.clear();returnPlan.clear();
+      agenda=Tempo.memory();Journal.interrupt();
+      updateOverlay();
+      if(dialog.open&&$('#coachHome'))$('#coachHome').innerHTML=overview();
+      if(onBoard()&&!b.combat&&!b.rolling&&!b.draft)Journal.observe(last);
+      if(onBoard()||['clipboard','once','replay'].includes(source)&&validFrame()){
+        Timeline.observe(last,source);Timeline.local('核对强化','');
+      }else Timeline.idle(live?'hold':source,config.enabled);
+      return;
+    }
     if(!$('#hudEnabled').checked||hasManualInput())agenda.forgetDisplay();
     if(boardMark&&(!onBoard()||!currentMark()))boardMark=null;
     if(onBoard()&&!b.combat&&!b.rolling&&answer&&answerFor!==last.signature){answer='';answerFor='';}
@@ -758,7 +821,7 @@ const Coach=(()=>{
   }
   function autoAsk(){
     clearTimeout(scheduled);
-    if(!last||!onBoard()||last.b.combat||last.b.rolling||last.b.draft)return;
+    if(!last||last.awaitingHex||!onBoard()||last.b.combat||last.b.rolling||last.b.draft)return;
     Timeline.usage(config,calls,runInfo);
     if(last.quest?.recovery&&(!config.enabled||!markOptions().some(m=>m.kind==='deploy'))){
       Timeline.local('已核对换回位置','');return;
@@ -897,17 +960,19 @@ const Coach=(()=>{
       }).join('')+'</div>';
   }
   function hex(){
-    const {b,picks,r}=last;
+    const {b,picks,r,awaitingHex}=last;
     const lead=picks[0],close=lead&&picks[1]&&lead.score-picks[1].score<6;
-    const title=!lead?'等待三选一画面':!lead.score?'没有明显偏好':(close?'分数接近，倾向':'建议拿')+'第 '+(lead.i+1)+' 项 · '+lead.name;
+    const title=awaitingHex?.title||(!lead?'等待三选一画面':!lead.score?'没有明显偏好':(close?'分数接近，倾向':'建议拿')+'第 '+(lead.i+1)+' 项 · '+lead.name);
     return '<div class="decision"><span class="coachLabel">'+(active()?esc(r.c.name)+' · ':'')+'本地评估</span><h2>'+esc(title)+'</h2>'+
-      '<p>'+esc(picks.length>1?'如有刷新次数，可先看第 '+(picks.at(-1).i+1)+' 格。依据阵容、血量、经济与装备估算。':'在完整游戏画面中自动读取，也可以手动填写。')+'</p></div>'+
+      '<p>'+esc(awaitingHex?.detail||(picks.length>1?'如有刷新次数，可先看第 '+(picks.at(-1).i+1)+' 格。依据阵容、血量、经济与装备估算。':'在完整游戏画面中自动读取，也可以手动填写。'))+'</p></div>'+
+      (awaitingHex?confirmRequired(awaitingHex)+(choices?act('autoHex','恢复自动'):''):
       '<div class="hexOptions">'+[0,1,2].map(i=>{
         const a=picks.find(h=>h.i===i),isTop=lead&&a===lead&&lead.score,chosen=a&&augments.includes(a.id);
         return '<section class="'+(isTop?'favorite':'')+'"><div class="cRow"><b>第 '+(i+1)+' 项</b><small>'+(isTop?'优先':'')+'</small></div>'+
           '<input list="hexNames" id="hex'+i+'" placeholder="搜索强化" value="'+esc(a?.name||'')+'">'+(a?'<em>'+esc(a.why)+'</em><p>'+esc(a.desc)+'</p>'+act('take',chosen?'已选':'记为已选 · '+a.name,a.id,chosen?'primary':'outline','check',null,chosen?'已选':'记为已选'):'')+'</section>';
-      }).join('')+'</div><datalist id="hexNames">'+Object.entries(db.hex).map(([id,n])=>'<option value="'+esc(n)+'"></option>').join('')+'</datalist>'+
-      '<div class="cRow">'+act('rate','重新评估','','primary')+act('autoHex','恢复自动')+act('clearHex','清空候选','','text')+'</div>'+
+      }).join('')+'</div>'+
+      '<div class="cRow">'+act('rate','重新评估','','primary')+act('autoHex','恢复自动')+act('clearHex','清空候选','','text')+'</div>')+
+      '<datalist id="hexNames">'+Object.entries(db.hex).map(([id,n])=>'<option value="'+esc(n)+'"></option>').join('')+'</datalist>'+
       '<div class="cRow sectionTitle"><b>本局已选</b><input id="chosenHex" list="hexNames" placeholder="补记已选强化" aria-label="补记已选强化">'+act('addHex','添加本局已选','','primary')+'</div>'+
       '<div class="chipwrap">'+(augments.map(id=>'<span class="chip picked">'+esc(db.hex[id])+act('dropHex','移除 '+db.hex[id],id,'text')+'</span>').join('')||
         (b.uncertainHex.length?'':tip('还没读到已选强化，可直接按名称补记。')))+'</div>'+
@@ -1269,8 +1334,17 @@ const Coach=(()=>{
           signals.choose(ids[0]);augments=signals.values(auto.round).augments;redraw();break;
         }
         case 'take':
-          if(!db.hex[id])return;
-          signals.choose(id);augments=signals.values(auto.round).augments;choices=[];redraw();break;
+          if(!db.hex[id]||!el.isConnected||!last)return;
+          if(el.dataset.required){
+            const current=waitingForHex(b,last.r);
+            if(!current?.slot||current.id!==id||current.panelKey!==el.dataset.required||current.panelKey!==last.awaitingHex?.panelKey)return;
+          }else if(!b.uncertainHex.some(group=>group.includes(id))&&
+            (last.awaitingHex||!last.picks.some(p=>p.id===id)))return;
+          signals.choose(id);augments=signals.values(auto.round).augments;
+          // Resolving a shared icon on the board is not a manual override of
+          // the candidate panel. A stale empty override would mute all marks.
+          if(b.choices.some(Boolean))choices=[];
+          redraw();break;
         case 'dropHex':signals.remove(id);augments=signals.values(auto.round).augments;redraw();break;
 
         case 'dismissScout':case 'muteScout':
@@ -1308,6 +1382,6 @@ const Coach=(()=>{
   });
   return {matchReady:validFrame,profile:()=>({id:config.profileId,model:config.model}),
     posterProfile:()=>({profileId:config.profileId,name:config.name,base:config.base,model:config.model}),
-    markState,decideTeam,choiceVisible:teamChoices.visible,scoutVisible,scoutEvidence,diagnosticPlan,overlayPlan,currentMark,inGame,scouted,refreshing:()=>dirty&&!state?.held,current:()=>last,select,watching,toggleWatch,traitChoices,drawPiece,
+    markState,confirmRequired,decideTeam,choiceVisible:teamChoices.visible,scoutVisible,scoutEvidence,diagnosticPlan,overlayPlan,currentMark,inGame,scouted,refreshing:()=>dirty&&!state?.held,current:()=>last,select,watching,toggleWatch,traitChoices,drawPiece,
     guides:()=>book.entries.filter(k=>k.source==='运营参考'),sourceLink,showKnowledge,clearLookup,clearIntel,merge,update,receive,overlay,advance,reset,tick:autoAsk,newGame:Timeline.newGame,hasSession:Timeline.hasSession};
 })();

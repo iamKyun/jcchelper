@@ -150,7 +150,7 @@ fn omit_unverified_targets_stale_notes_and_unselected_conditions() -> Result<()>
             }
             db["comps"][0]["conditions"] = json!([{"type":"hex","value":"1"}]);
             input["choices"] = json!(["1"]);
-            assert!(reference(dir.path(), &db, &input).await?.is_null());
+            assert!(reference(dir.path(), &db, &input).await.is_err());
             input["choices"] = json!([]);
             input["augments"] = json!(["1"]);
             db["comps"][0]["strategyGuide"]["early"] = json!("装".repeat(320));
@@ -159,6 +159,47 @@ fn omit_unverified_targets_stale_notes_and_unselected_conditions() -> Result<()>
             assert!(guide.get("开局条件").is_none());
             Ok(())
         })
+}
+
+#[test]
+fn required_augment_stops_the_agent_until_the_selected_target_qualifies() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut db, mut input) = fixture();
+    db["comps"][0]["conditions"] = json!([{"type":"hex","value":"1"}]);
+    input["shop"] = json!(["101"]);
+    input["buyable"] = json!(["101"]);
+    input["marks"] = json!([{"kind":"shop","id":"101"}]);
+    let run = |data: &Value, board: &Value| {
+        tools::Tools::new(
+            dir.path().to_owned(),
+            Arc::new(data.clone()),
+            board.clone(),
+            &tools::Trace::default(),
+        )
+    };
+    let blocked = |data: &Value, board: &Value| {
+        let err = run(data, board).err().expect("missing augment");
+        assert!(err.to_string().contains("确认阵容需要的强化"));
+    };
+    // A stale candidate row can still report zero missing conditions.
+    blocked(&db, &input);
+    input["lock"] = json!("72");
+    run(&db, &input)?;
+    input["lock"] = json!("71");
+    input["choices"] = json!(["30009", "", "1"]);
+    input["augments"] = json!(["30009"]);
+    blocked(&db, &input);
+    input["choices"] = json!([]);
+    input["augments"] = json!(["1"]);
+    run(&db, &input)?;
+    db["comps"][0]["conditions"] =
+        json!([{"type":"hex","value":"1"},{"type":"hex","value":"30009"}]);
+    blocked(&db, &input);
+    input["augments"] = json!(["1", "30009"]);
+    run(&db, &input)?;
+    db["hex"]["1"] = Value::Null;
+    blocked(&db, &input);
+    Ok(())
 }
 
 #[test]
@@ -383,6 +424,13 @@ fn checked_library_references_each_phase_and_requires_selected_augments() -> Res
                             }
                             input["choices"] = json!(required);
                             input["augments"] = json!([]);
+                            let blocked = reference(dir.path(), &db, &input).await.err();
+                            assert!(blocked.is_some_and(|e| e.to_string().contains("确认阵容需要的强化")),
+                                "{id} {phase}: unselected augment reached the agent");
+                            // Even when native eligibility passes, a candidate
+                            // still marked incomplete must not expose its guide.
+                            input["augments"] = json!(required);
+                            input["candidates"][0]["needs"] = json!(required.len());
                         }
                         let trace = tools::Trace::default();
                         let tools = tools::Tools::new(

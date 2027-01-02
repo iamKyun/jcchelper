@@ -234,6 +234,17 @@ impl Snapshot {
         };
         self.by_id("comps", id)
     }
+    fn missing_augment(&self) -> bool {
+        // A share code can lock a conditional comp before its augment is
+        // chosen. Neither a candidate slot nor a client score proves a pick.
+        list(&self.target_comp()["conditions"]).iter().any(|r| {
+            let id = text(&r["value"]);
+            r["type"] == "hex"
+                && (id.is_empty()
+                    || text(&self.db["hex"][id]).trim().is_empty()
+                    || !self.b.augments.iter().any(|a| a == id))
+        })
+    }
     fn mission(&self, id: &str) -> Option<&Mission> {
         if self.db["set"] != 19 {
             return None;
@@ -2015,6 +2026,9 @@ impl Tools {
             b,
             imported,
         };
+        // Stop before agent::analyze can invoke the provider. Matching
+        // candidate slots are checked locally until selection is confirmed.
+        ensure!(!snapshot.missing_augment(), "请先确认阵容需要的强化");
         ensure!(
             !snapshot.smeech_active() || snapshot.smeech_plan().is_some(),
             "请核对史密奇解锁方案"

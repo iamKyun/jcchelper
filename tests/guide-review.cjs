@@ -8,7 +8,7 @@ const core=file=>require('../ui/'+file);
 const M=core('mains'),db=structuredClone(rounds.db);
 const noop=()=>{},empty=()=>({units:[],shop:[],traits:{}});
 const fields={autoScout:{checked:true},hudEnabled:{checked:true},fieldMarks:{checked:true},matchLog:{checked:true}};
-const calls=[],sent=[],finishes=[];
+const calls=[],sent=[],finishes=[],clicks=[];
 db.provider='datatft';
 const team=db.comps[0];
 Object.assign(team,{compId:'71',kind:'guide',strategyKey:'a'.repeat(64),
@@ -23,7 +23,7 @@ const context=vm.createContext({
   Journal:{interrupt:noop,track:noop,observe:noop,token:noop},Mains:{stamp:M.stamp,reset:noop,pinned:c=>c?.compId===fixed},
   Notebook:{match:()=>[],recall:()=>''},Settings:{goal:'balance'},TargetScan:{pending:false,cancel:noop},
   AIProfiles:{load:noop},Sounds:{stopSalute:noop,locked:noop},Guide:{open:noop,followTarget:noop},toast:noop,
-  document:{addEventListener:noop},$:selector=>fields[selector.slice(1)],dialog:{open:false},short:s=>s,
+  document:{addEventListener:(type,fn)=>{if(type==='click')clicks.push(fn)}},$:selector=>fields[selector.slice(1)],dialog:{open:false},short:s=>s,
   clearTimeout:noop,setTimeout:noop,manual:empty(),excluded:empty(),live:true,mismatch:false,source:'live',
   lastBoard:'',signal:'',heroes:Object.fromEntries(db.heroes.map(h=>[h.id,h])),items:{},auto:empty(),state:null,TextEncoder,
   native:{core:{invoke:async(method,{msg})=>{assert.equal(method,'dispatch');calls.push(msg)}}},
@@ -52,6 +52,18 @@ const reply=request=>coach.receive('coachReply',{request:request.request,review:
   text:'拿下凯尔 · 4 金\n已核验本店来牌',tools:['mark_shop'],mark:{kind:'shop',id:'4558'},calls:1});
 function reset(){
   context.state=null;context.auto=empty();coach.reset();calls.length=sent.length=finishes.length=0;
+}
+// A normal trait suggestion can exist without a champion unlock. Neither
+// side has an id, so it must not turn into an anonymous task in the timeline.
+{
+  const season=context.Season;
+  context.Season={...season,focus:()=>undefined,
+    synergies:(...args)=>({...season.synergies(...args),goal:undefined,hint:'待找 · 莉莉娅，开 K/DA'})};
+  const local=read();
+  assert.ok(local.synergy.hint);
+  assert.equal(local.task,null);
+  context.Season=season;
+  reset();
 }
 const original=read();
 assert.equal(original.context.lock,'71');
@@ -147,3 +159,136 @@ reset();
   assert.equal(hud.mark,undefined);
 }
 console.log('PASS • 攻略与投资保护冲突、危险掉血、分支切换时复核预算与浮层权限');
+reset();
+context.Settings.goal='balance';
+Object.assign(db.hex,{'10830':'他是电 他是光','10816':'又蹦又唱'});
+const special={...structuredClone(db.comps[0]),compId:'73',gameCode:'ABCDEFGH',name:'专属强化阵容',
+  conditions:[{type:'hex',value:'10830'}]};
+db.comps.push(special);
+const fromShare=()=>coach.select(context.E.resolveCode('ABCDEFGH',db).team.compId,true,true);
+function waiting(slot=0){
+  const p=coach.current(),hud=coach.overlayPlan();
+  assert.equal(p.b.lock,'73');
+  assert.equal(p.awaitingHex?.slot,slot);
+  assert.match(p.primary,/他是电 他是光/);
+  assert.equal(p.r.offer,null);
+  assert.equal(p.context.buyable.length,0);
+  assert.equal(hud.step,p.primary);
+  assert.equal(hud.waitingForHex,true);
+  assert.equal(hud.targets.length,0);
+  assert.equal(hud.hints.length,0);
+  assert.equal(hud.fieldMarks,false);
+  assert.equal(hud.rollHold,true);
+  for(const key of ['watchIds','rollScope','hud','mark','deployCell','markRequest'])assert.equal(hud[key],undefined);
+  assert.equal(coach.currentMark(),undefined);
+  assert.equal(p.picks.length,slot?1:0);
+}
+async function click(action,id,isConnected=true,required){
+  const el={isConnected,dataset:{coach:action,id,required},closest:()=>false};
+  for(const fn of clicks)await fn({target:{closest:s=>s==='[data-coach]'?el:null}});
+}
+const take=(id,connected=true,key=coach.current().awaitingHex?.panelKey)=>click('take',id,connected,key);
+async function gated(){
+  read();
+  const started=asks()[0];
+  fromShare();
+  waiting();
+  assert.equal(cancel().length,1);
+  reply(started);
+  assert.equal(finishes.length,0);
+  waiting();
+  special.strategyGuide.late='来牌直接搜到底';
+  read('4-3','buy',{hp:12,gold:80,choices:['10816','','30009']});
+  waiting();
+  read('4-3','buy',{choices:['10830','','10830']});
+  waiting();
+  read('4-3','buy',{choices:['10816','','10830']});
+  waiting(3);
+  const priorKey=coach.current().awaitingHex.panelKey;
+  assert.equal(coach.current().picks[0].i,2);
+  await take('10816');
+  await take('10830',false);
+  waiting(3);
+  context.state.time-=7000;
+  await take('10830');
+  assert.deepEqual([...coach.current().b.augments],[]);
+  read('4-3');
+  await take('10830',true,priorKey);
+  waiting();
+  assert.equal(asks().length,1,'waiting cannot start paid reviews');
+  read('4-3','buy',{choices:['10830','','10816']});
+  await take('10830',true,priorKey);
+  waiting(1);
+  await take('10830');
+  assert.ok(coach.current().b.augments.includes('10830'));
+  read('4-3');
+  assert.equal(coach.current().awaitingHex,undefined);
+  assert.equal(asks().length,2);
+  assert.equal(asks().at(-1).context.lock,'73');
+  const stale=asks().at(-1);
+  reset();
+  fromShare();
+  read();
+  waiting();
+  reply(stale);
+  waiting();
+  const icons=()=>read('4-2','buy',{augmentIcons:[['10830']]});
+  icons();
+  waiting();
+  assert.equal(asks().length,0);
+  assert.equal(icons().awaitingHex,undefined);
+  assert.equal(asks().length,1);
+  assert.equal(asks()[0].context.lock,'73');
+  reply(asks()[0]);
+  assert.equal(coach.currentMark()?.id,'4558');
+  await click('dropHex','10830');
+  waiting();
+  fields.chosenHex={value:'他是电'};
+  await click('addHex');
+  waiting();
+  fields.chosenHex.value=db.hex['10830'];
+  await click('addHex');
+  assert.equal(coach.current().awaitingHex,undefined);
+  assert.equal(coach.currentMark(),undefined,'correcting the pick does not restore an outdated model action');
+  reset();
+  fromShare();
+  const shared=()=>read('4-2','buy',{augmentIcons:[['10830','10816']]});
+  shared();
+  shared();
+  waiting();
+  assert.equal(coach.current().b.uncertainHex.length,1);
+  assert.equal(asks().length,0);
+  await click('take','10830');
+  assert.equal(coach.current().awaitingHex,undefined,'the player may still disambiguate a verified shared icon');
+  assert.ok(coach.current().b.augments.includes('10830'));
+  read();
+  assert.ok(asks().at(-1).context.marks?.some(m=>m.kind==='shop'&&m.id==='4558'),
+    'confirming a shared icon outside three choices must not leave a manual candidate override');
+  reset();
+  fromShare();
+  read();
+  waiting();
+  coach.select('71',false,true);
+  assert.equal(coach.current().awaitingHex,undefined);
+  assert.equal(asks().length,1);
+  reset();
+  read();
+  const targets=()=>sent.filter(m=>m.type==='targets').at(-1).data;
+  const before=targets();
+  coach.receive('shopDirty','');
+  fromShare();
+  const retire=targets();
+  assert.equal(retire.serial,before.serial);
+  assert.ok(retire.targetOrder>before.targetOrder);
+  assert.equal(retire.waitingForHex,true);
+  assert.equal(retire.targets.length,0);
+  assert.equal(retire.fieldMarks,false);
+  assert.equal(retire.step,undefined);
+  assert.equal(coach.overlayPlan(),undefined);
+  read();
+  waiting();
+  assert.ok(targets().targetOrder>retire.targetOrder);
+  assert.ok(targets().serial>retire.serial);
+  console.log('PASS • 专属强化待核对时保留目标，撤销付费复核、买牌标和快读提示，仅原位选择或跨帧确认后恢复');
+}
+gated().catch(error=>{console.error(error);process.exitCode=1;});

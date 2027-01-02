@@ -621,7 +621,7 @@ console.log('PASS • visible missions, actionable counts, shop evidence, correc
   alt.heroes[3].isSubCarry=true;
   alt.conditions=[{type:'hex',value:'key'}];
   alt.equips=[{heroId:'z',equipId:'sword'},{heroId:'z',equipId:'part'}];
-  const data={...db,comps:[first,alt],items:[
+  const data={...db,hex:{...db.hex,key:'夜羽专属'},comps:[first,alt],items:[
     {id:'sword',name:'成品剑',type:'成型装备',synthesis1:'part',synthesis2:'part'},
     {id:'part',name:'剑柄',type:'基础装备'}]};
   const b={round:'4-2',lock:'old',economy:{hp:52,gold:54,level:8},units:['a','b','c','e'],shop:['z'],
@@ -629,6 +629,10 @@ console.log('PASS • visible missions, actionable counts, shop evidence, correc
     rivals:[0,1].map(n=>({id:'old',method:'手动记录',units:[],private:'NEVER_SHOW'+n}))};
   const ranked=E.rank(data,b);
   const offer=(changes={},catalog=data,rows=ranked)=>E.reconsider({...b,...changes},rows[0],rows,catalog);
+  const incomplete={...data,hex:{}};
+  strict.equal(offer({},incomplete,E.rank(incomplete,b)),null);
+  strict.equal(E.missingConditions(data,alt,{augments:[],choices:['key']}).length,1);
+  strict.equal(E.missingConditions(data,alt,b).length,0);
   const turn=offer();
   strict.deepEqual(Object.keys(turn).sort(),['detail','id','name','reason','signature']);
   strict.equal(turn.id,'new');
