@@ -85,6 +85,34 @@ pub(super) fn anchors(frame: &Frame) -> Vec<(String, i32, i32)> {
 }
 
 impl Board {
+    // A round OCR wobble must not discard a real watch list. Require a
+    // simultaneous level drop into the opening curve, never a borrowed level.
+    pub(super) fn restarted(&self, frame: &Frame) -> bool {
+        let stage = |round: Option<&str>| match round?.as_bytes() {
+            [n @ b'1'..=b'9', b'-', b'1'..=b'7'] => Some(*n - b'0'),
+            _ => None,
+        };
+        let (Some(previous), Some(current)) =
+            (stage(self.round.as_deref()), stage(frame.round.as_deref()))
+        else {
+            return false;
+        };
+        let shifted =
+            previous >= 2 && current == 1 || previous >= 4 && frame.round.as_deref() == Some("2-1");
+        shifted
+            && frame.matched
+            && !frame.draft
+            && !frame.scout
+            && !frame.replay
+            && !frame.finished
+            && frame.lineup_page.is_none()
+            && frame.season_mismatch.is_none()
+            && !self.held_level
+            && !frame.economy.level_held
+            && matches!((self.level, frame.economy.level),
+                (Some(old @ 2..=11), Some(new @ 1..=4)) if new < old)
+    }
+
     pub fn read(f: &Frame) -> Self {
         let mut board = Self {
             round: f.round.clone(),

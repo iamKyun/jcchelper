@@ -223,6 +223,93 @@ mod tests {
         );
     }
     #[test]
+    fn opening_round_with_a_verified_level_drop_retires_the_previous_watch_list() {
+        use crate::reader::Frame;
+        for (next, level, held, restart) in [
+            ("1-2", Some(3), false, true),
+            ("2-1", Some(4), false, true),
+            ("2-1", Some(5), false, false),
+            ("4-6", Some(8), false, false),
+            ("5-1", Some(9), false, false),
+            ("1-2", Some(8), false, false),
+            ("1-2", Some(3), true, false),
+            ("1-2", None, false, false),
+            ("1-8", Some(3), false, false),
+            ("3-1", Some(3), false, false),
+        ] {
+            for overtaken in [false, true] {
+                let hub = Hub::default();
+                let position =
+                    glass::Position::from_handle(1920, 1080, 1100, 550, glass::Zoom::default());
+                hub.configure(&serde_json::json!({"enabled":true,"fast":true,"detailed":true,"position":position}));
+                let mut frame = Frame {
+                    width: SIZE.0,
+                    height: SIZE.1,
+                    matched: true,
+                    round: Some("4-5".into()),
+                    ..Default::default()
+                };
+                frame.strip.pc = true;
+                frame.strip.ids[1] = Some("4558".into());
+                frame.strip.gold = Some(55);
+                frame.economy.gold = Some(55);
+                frame.economy.level = Some(8);
+                let publish = |f: &Frame| {
+                    hub.publish_board(hub.focus_epoch(), GAME, SIZE.into(), f, None, 25_000, None)
+                        .unwrap()
+                };
+                let first = publish(&frame);
+                let old = serde_json::json!({"serial":first.serial,"heading":"锁阵","title":"上一局","step":"买凯尔",
+                    "targets":[{"name":"凯尔","id":"4558","price":4}],"hints":[{"x":240,"y":800,"label":"上场"}]});
+                hub.targets(&old);
+                assert_eq!(marks(&hub.state.lock().unwrap().view).len(), 1);
+                frame.round = Some(next.into());
+                frame.economy.level = level;
+                frame.economy.level_held = held;
+                frame.economy.gold = Some(6);
+                frame.strip.gold = Some(6);
+                frame.strip.ids.swap(1, 3);
+                if overtaken {
+                    hub.await_board(&frame);
+                    hub.publish_probe(
+                        hub.focus_epoch(),
+                        GAME,
+                        SIZE.into(),
+                        frame.strip.clone(),
+                        25_000,
+                        None,
+                    )
+                    .unwrap();
+                    let locked = hub.state.lock().unwrap();
+                    assert_eq!(
+                        locked.view.plan.targets.is_empty(),
+                        restart,
+                        "probe {next} {level:?} held={held}"
+                    );
+                }
+                let current = publish(&frame);
+                assert_ne!(first.serial, current.serial);
+                hub.targets(&old);
+                let s = hub.state.lock().unwrap();
+                let (v, live) = s.caption(Instant::now()).unwrap();
+                assert!(live && v.detailed && v.position == Some(position));
+                assert_eq!(
+                    marks(&v).is_empty(),
+                    restart,
+                    "{next} {level:?} held={held}"
+                );
+                assert_eq!(v.plan.title == "上一局", !restart);
+                if restart {
+                    assert_eq!(v.plan.heading, next);
+                    assert!(v.plan.hints.is_empty() && v.plan.focus.offer.is_none());
+                    assert!(s.roll.is_none() && s.roll_limit.is_none());
+                    assert!(s.shop_timing.is_none() && s.approved.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn unchanged_live_marks_recover_independently_after_external_hide() -> anyhow::Result<()> {
         let hub = board();
         let mut hud = Windows::default();

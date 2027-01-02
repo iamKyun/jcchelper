@@ -21,11 +21,27 @@ struct Press {
     moved: bool,
     last_down: POINT,
     missing_up: Option<Instant>,
+    // Only an actual held move, not a queued key state, can renew this
+    // deadline. A release outside may predate the temporary listener.
+    queued_until: Instant,
+    preview: Option<POINT>,
 }
+
+const START_GRACE: Duration = Duration::from_millis(360);
+const POLL_GRACE: Duration = Duration::from_millis(88);
 
 impl Press {
     fn crossed(&self, pt: POINT) -> bool {
         pt.x.abs_diff(self.start.x).max(pt.y.abs_diff(self.start.y)) >= self.threshold as u32
+    }
+    fn drag(&self, pt: POINT, released: bool) -> Action {
+        Action::Drag {
+            mascot: POINT {
+                x: self.mascot.x + (pt.x - self.start.x),
+                y: self.mascot.y + (pt.y - self.start.y),
+            },
+            released,
+        }
     }
 }
 
@@ -90,6 +106,9 @@ impl Button {
 
     fn finish_at(&mut self, pt: POINT) -> Option<Action> {
         let p = self.press.as_ref()?;
+        if p.preview.is_some() && Instant::now() >= p.queued_until {
+            return self.finish_held();
+        }
         // A fast flick may begin and end between two paints. Its final motion
         // is the release position, even when no intermediate move was queued.
         if !p.moved && !p.crossed(pt) && !self.hit(pt) {
@@ -145,6 +164,8 @@ impl Button {
                     threshold: (width / 12).max(3),
                     moved: false,
                     missing_up: None,
+                    queued_until: Instant::now() + START_GRACE,
+                    preview: None,
                 });
             }
             WM_MOUSEMOVE if msg.wParam.0 & 1 != 0 => {
@@ -157,11 +178,7 @@ impl Button {
             WM_MOUSEMOVE if self.pressed() => {
                 // A move with no button can be the first message back after
                 // releasing outside. Do not commit the later cursor position.
-                let last = self.press.as_ref()?.last_down;
-                if self.press.as_ref()?.moved {
-                    return self.motion(last, true);
-                }
-                self.cancel();
+                return self.finish_held();
             }
             WM_RBUTTONDOWN if !self.pressed() && self.hit(msg.pt) => return Some(Action::Reset),
             WM_CANCELMODE | WM_CAPTURECHANGED | WM_KILLFOCUS => self.cancel(),
@@ -183,7 +200,7 @@ impl Button {
             // A failed cursor poll must not roll the preview back to its origin.
             return self.track(press.last_down, false, now);
         };
-        let down = unsafe {
+        let (high, queued) = unsafe {
             let primary = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
                 VK_RBUTTON
             } else {
@@ -191,54 +208,76 @@ impl Button {
             };
             let high = GetAsyncKeyState(primary.0 as i32) < 0;
             let queued = GetKeyState(VK_LBUTTON.0 as i32) < 0;
-            let observed = self.release.is_some();
-            self.held(high, queued, observed, pt, now)
+            (high, queued)
         };
-        self.track(pt, down, now)
+        self.poll(pt, high, queued, self.release.is_some(), now)
     }
 
-    fn held(&mut self, high: bool, queued: bool, observed: bool, pt: POINT, now: Instant) -> bool {
+    fn poll(
+        &mut self,
+        pt: POINT,
+        high: bool,
+        queued: bool,
+        observed: bool,
+        now: Instant,
+    ) -> Option<Action> {
+        let p = self.press.as_ref()?;
+        if !self.async_seen && p.preview.is_some() && now >= p.queued_until {
+            return self.finish_held();
+        }
         self.async_seen |= high;
-        // A non-activating window can receive WM_LBUTTONDOWN while every
-        // GetAsyncKeyState poll returns zero. Only trust its queued state past
-        // the handle when we can also hear a real release outside it.
-        high || (queued
+        // Mouse-up can be missed before the raw listener was attached.
+        // A stale queue can provide a short preview, never a saved position.
+        if queued
             && !self.async_seen
             && (observed || self.hit(pt))
-            && self.held_until.is_some_and(|end| now < end))
+            && self.held_until.is_some_and(|end| now < end)
+        {
+            if now >= p.queued_until {
+                return self.finish_held();
+            }
+            let p = self.press.as_mut()?;
+            p.preview = Some(pt);
+            return (p.moved || p.crossed(pt)).then(|| p.drag(pt, false));
+        }
+        self.track(pt, high, now)
+    }
+    fn finish_held(&mut self) -> Option<Action> {
+        let p = self.press.as_ref()?;
+        if p.moved {
+            return self.motion(p.last_down, true);
+        }
+        self.cancel();
+        None
     }
     fn track(&mut self, pt: POINT, down: bool, now: Instant) -> Option<Action> {
         let press = self.press.as_mut()?;
         if down {
             press.missing_up = None;
             press.last_down = pt;
+            press.preview = None;
+            press.queued_until = now + START_GRACE;
             return self.motion(pt, false);
         }
         // A delayed poll can see the cursor back over the game after release.
         // Freeze at the last *held* point. Only a native up can toggle the HUD.
         let since = *press.missing_up.get_or_insert(now);
-        let released = now.duration_since(since) >= Duration::from_millis(40);
-        if !press.moved {
-            if released {
-                self.cancel();
-            }
-            return None;
+        let grace = if self.async_seen {
+            POLL_GRACE
+        } else {
+            Duration::from_millis(40)
+        };
+        if now.saturating_duration_since(since) >= grace {
+            return self.finish_held();
         }
-        let end = press.last_down;
-        self.motion(end, released)
+        let end = press.preview.unwrap_or(press.last_down);
+        (press.moved || press.crossed(end)).then(|| press.drag(end, false))
     }
     fn motion(&mut self, pt: POINT, released: bool) -> Option<Action> {
         let press = self.press.as_mut()?;
-        let (dx, dy) = (pt.x - press.start.x, pt.y - press.start.y);
         press.moved |= press.crossed(pt);
         let action = if press.moved {
-            Some(Action::Drag {
-                mascot: POINT {
-                    x: press.mascot.x + dx,
-                    y: press.mascot.y + dy,
-                },
-                released,
-            })
+            Some(press.drag(pt, released))
         } else {
             released.then_some(Action::Toggle)
         };
@@ -572,6 +611,8 @@ mod tests {
                 moved: false,
                 last_down: start,
                 missing_up: None,
+                queued_until: Instant::now() + START_GRACE,
+                preview: None,
             }),
             held_until: None,
             release: None,
@@ -579,6 +620,141 @@ mod tests {
         }
     }
 
+    #[test]
+    fn queued_key_state_alone_never_saves_a_later_cursor_position() {
+        let start = POINT { x: -97, y: 42 };
+        for observed in [false, true] {
+            for lost_up in [false, true] {
+                let mut b = held(start);
+                let now = Instant::now();
+                b.held_until = Some(now + Duration::from_secs(30));
+                for (dt, x) in [(8, 30), (40, 225), (125, 480), (300, 550)] {
+                    let t = now + Duration::from_millis(dt);
+                    let action = b.poll(POINT { x, y: 260 }, false, true, observed, t);
+                    assert!(!matches!(
+                        action,
+                        Some(Action::Drag { released: true, .. }) | Some(Action::Toggle)
+                    ));
+                    if b.pressed() {
+                        assert_eq!(b.press.as_ref().unwrap().last_down, start);
+                    }
+                }
+                let end = POINT { x: 1775, y: 990 };
+                let result = if lost_up {
+                    b.poll(
+                        end,
+                        false,
+                        true,
+                        observed,
+                        now + START_GRACE + Duration::from_millis(1),
+                    )
+                } else {
+                    b.handle(&MSG {
+                        message: WM_MOUSEMOVE,
+                        pt: end,
+                        ..Default::default()
+                    })
+                };
+                assert!(result.is_none() && !b.pressed());
+                for secs in [1, 3, 25] {
+                    assert!(b
+                        .poll(end, false, true, observed, now + Duration::from_secs(secs))
+                        .is_none());
+                }
+            }
+        }
+    }
+    #[test]
+    fn queued_preview_never_revives_after_a_stalled_paint() {
+        let start = POINT { x: -97, y: 42 };
+        let end = POINT { x: 1150, y: 510 };
+        for trigger in 0..3 {
+            let mut b = held(start);
+            let now = Instant::now();
+            b.held_until = Some(now + Duration::from_secs(30));
+            b.poll(end, false, true, true, now);
+            b.press.as_mut().unwrap().queued_until = now;
+            let result = match trigger {
+                0 => b.finish_at(end),
+                1 => b.poll(end, true, true, true, now),
+                _ => b.poll(end, false, true, true, now),
+            };
+            assert!(result.is_none() && !b.pressed());
+        }
+    }
+    #[test]
+    fn queued_drag_fallback_commits_only_the_last_verified_held_move() {
+        let start = POINT { x: -97, y: 42 };
+        let mut b = held(start);
+        let now = Instant::now();
+        b.held_until = Some(now + Duration::from_secs(30));
+        let reliable = POINT { x: 103, y: 42 };
+        b.track(reliable, true, now);
+        let drift = POINT { x: 700, y: 260 };
+        assert!(matches!(
+            b.poll(drift, false, true, true, now + Duration::from_millis(100)),
+            Some(Action::Drag {
+                released: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            b.poll(drift, false, true, true, now + START_GRACE),
+            Some(Action::Drag {
+                mascot: POINT { x: 100, y: 70 },
+                released: true
+            })
+        ));
+        assert!(!b.pressed());
+    }
+    #[test]
+    fn transient_async_zeros_freeze_then_resume_or_finalize_without_a_mouse_up() {
+        let start = POINT { x: -97, y: 42 };
+        for observed in [true, false] {
+            let mut b = held(start);
+            let now = Instant::now();
+            b.held_until = Some(now + Duration::from_secs(30));
+            let held_point = POINT { x: 103, y: 42 };
+            b.poll(held_point, true, true, observed, now);
+            let drift = POINT { x: 1200, y: 800 };
+            for ms in [8, 16, 48, 56, 64] {
+                let action = b.poll(
+                    drift,
+                    false,
+                    true,
+                    observed,
+                    now + Duration::from_millis(ms),
+                );
+                assert!(matches!(
+                    action,
+                    Some(Action::Drag {
+                        mascot: POINT { x: 100, y: 70 },
+                        released: false
+                    })
+                ));
+            }
+            let resumed = POINT { x: 303, y: 122 };
+            let then = now + Duration::from_millis(72);
+            assert!(matches!(
+                b.poll(resumed, true, true, observed, then),
+                Some(Action::Drag {
+                    mascot: POINT { x: 300, y: 150 },
+                    released: false
+                })
+            ));
+            b.poll(drift, false, true, observed, then);
+            let end = b.poll(drift, false, true, observed, then + POLL_GRACE);
+            assert!(matches!(
+                end,
+                Some(Action::Drag {
+                    mascot: POINT { x: 300, y: 150 },
+                    released: true
+                })
+            ));
+            assert!(!b.pressed());
+            assert!(b.finish_at(drift).is_none());
+        }
+    }
     #[test]
     fn a_fast_drag_survives_a_background_zero_and_releases_at_the_actual_point() {
         let start = POINT { x: -97, y: 42 };
@@ -592,8 +768,7 @@ mod tests {
                     x: start.x + dx,
                     y: start.y + dx / 2,
                 };
-                let down = handle.held(false, true, true, pt, t);
-                let result = handle.track(pt, down, t);
+                let result = handle.poll(pt, false, true, true, t);
                 if dx != 0 {
                     let Some(Action::Drag {
                         mascot,
@@ -632,11 +807,15 @@ mod tests {
         let mut handle = held(start);
         let now = Instant::now();
         handle.held_until = Some(now + Duration::from_secs(30));
-        assert!(!handle.held(false, true, false, far, now));
-        assert!(!handle.held(false, true, true, far, now + Duration::from_secs(31)));
-        assert!(handle.held(true, true, true, far, now));
-        assert!(!handle.held(false, true, true, far, now));
-        handle.track(far, true, now);
+        assert!(handle.poll(far, false, true, false, now).is_none());
+        assert!(handle.poll(far, true, true, true, now).is_some());
+        assert!(matches!(
+            handle.poll(start, false, true, true, now),
+            Some(Action::Drag {
+                mascot: POINT { x: 100, y: 70 },
+                released: false
+            })
+        ));
         assert!(matches!(
             handle.handle(&MSG {
                 message: WM_MOUSEMOVE,

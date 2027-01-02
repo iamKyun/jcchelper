@@ -424,7 +424,7 @@ fn merged_holdings_retire_the_other_copy_even_when_a_newer_shop_overtakes() {
             hub.publish_probe(focus, (1, 2), viewport, f.strip.clone(), 25_000, None)
                 .unwrap();
         } else {
-            hub.publish_board(focus, (1, 2), viewport, &f, None, 25_000)
+            hub.publish_board(focus, (1, 2), viewport, &f, None, 25_000, None)
                 .unwrap();
         }
         let after = view(&hub);
@@ -493,6 +493,7 @@ fn normal_read_drops_only_the_obsolete_pair_when_other_targets_remain() {
             &f,
             None,
             25_000,
+            None,
         )
         .unwrap();
         let v = view(&hub);

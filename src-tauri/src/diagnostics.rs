@@ -27,11 +27,26 @@ struct Event {
     data: Value,
     missed: u64,
 }
+// The painter can finish during the worker's final foreground check. Only
+// hold receipts for that exact publication, never a frame or a future event.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BoardKey {
+    pub serial: u64,
+    pub publication: u64,
+}
+struct StagedBoard {
+    key: BoardKey,
+    at: DateTime<Local>,
+    receipts: Vec<(DateTime<Local>, Value)>,
+    skipped: u64,
+}
 #[derive(Default)]
 struct Current {
     game: u64,
     stage: u8,
     serial: Option<u64>,
+    publication: u64,
+    staged: Option<StagedBoard>,
     active: bool,
     request: Option<u64>,
     version: String,
@@ -115,11 +130,14 @@ impl Log {
         Ok(())
     }
     fn emit(&self, s: &Current, kind: &'static str, data: Value) {
+        self.emit_at(s, kind, data, Local::now());
+    }
+    fn emit_at(&self, s: &Current, kind: &'static str, data: Value, at: DateTime<Local>) {
         let missed = self.missed.swap(0, Relaxed);
         if self
             .tx
             .try_send(Event {
-                at: Local::now(),
+                at,
                 game: s.game,
                 serial: s.serial.unwrap_or_default(),
                 kind,
@@ -132,6 +150,7 @@ impl Log {
         }
     }
     fn close(&self, s: &mut Current, why: &str, place: Option<u8>) {
+        s.staged = None;
         if s.active {
             self.emit(
                 s,
@@ -152,12 +171,56 @@ impl Log {
             return;
         }
         let mut s = self.current.lock().unwrap();
+        s.staged = None;
         if s.active && s.serial.is_some() {
             self.emit(&s, "gap", json!({"reason":why}));
             s.serial = None;
         }
     }
-    pub fn frame(&self, f: &Frame, serial: u64, ms: u128, rolling: bool, db: &Value) {
+    // Called under the overlay lock. No image work or disk I/O here.
+    pub fn prepare(&self, key: BoardKey) {
+        if !self.enabled() {
+            return;
+        }
+        let mut s = self.current.lock().unwrap();
+        if self.enabled()
+            && key.publication >= s.publication
+            && s.staged
+                .as_ref()
+                .is_none_or(|b| key.publication > b.key.publication)
+        {
+            s.staged = Some(StagedBoard {
+                key,
+                at: Local::now(),
+                receipts: Vec::new(),
+                skipped: 0,
+            });
+        }
+    }
+    pub fn hud(&self, key: BoardKey, data: Value) {
+        if !self.enabled() {
+            return;
+        }
+        let mut s = self.current.lock().unwrap();
+        if !self.enabled() {
+            return;
+        }
+        if let Some(pending) = &mut s.staged {
+            if pending.key == key {
+                // Keep a first draw and a possible withdrawal. Bound this
+                // even if the worker stalls; report overflow like a full tx.
+                if pending.receipts.len() == 2 {
+                    pending.receipts.pop();
+                    pending.skipped = pending.skipped.saturating_add(1);
+                }
+                pending.receipts.push((Local::now(), data));
+            }
+        } else if s.active && s.serial == Some(key.serial) && key.publication >= s.publication {
+            s.publication = key.publication;
+            self.emit(&s, "hud", data);
+        }
+    }
+    pub fn board(&self, f: &Frame, key: BoardKey, ms: u128, rolling: bool, db: &Value) {
         if !self.enabled() {
             return;
         }
@@ -195,9 +258,11 @@ impl Log {
         let version = db["version"].as_str().unwrap_or_default();
         let set = db["set"].as_u64().unwrap_or_default();
         let mut s = self.current.lock().unwrap();
-        if !self.enabled() {
+        if !self.enabled() || s.staged.as_ref().is_none_or(|pending| pending.key != key) {
             return;
         }
+        let pending = s.staged.take().unwrap();
+        let serial = key.serial;
         if s.active
             && (s.version != version
                 || s.set != set
@@ -212,12 +277,13 @@ impl Log {
             s.version = version.into();
             s.set = set;
             s.serial = Some(serial);
-            self.emit(&s,"start",json!({"schema":1,"app":env!("BUDDY_APP_VERSION"),"set":set,"version":version,"size":[f.width,f.height]}));
+            self.emit_at(&s,"start",json!({"schema":1,"app":env!("BUDDY_APP_VERSION"),"set":set,"version":version,"size":[f.width,f.height]}),pending.at);
         }
         if stage > 0 {
             s.stage = stage;
         }
         s.serial = Some(serial);
+        s.publication = key.publication;
         let pieces: Vec<_> = f
             .pieces
             .iter()
@@ -242,9 +308,15 @@ impl Log {
                 missing.push(key);
             }
         }
-        self.emit(&s,"board",json!({"round":round,"combat":f.combat,"rolling":rolling,"level":e.level,"gold":e.gold,"hp":e.hp,
+        self.emit_at(&s,"board",json!({"round":round,"combat":f.combat,"rolling":rolling,"level":e.level,"gold":e.gold,"hp":e.hp,
             "levelHeld":e.level_held,"xp":e.xp,"pieces":pieces,"items":f.items,"traits":f.traits,"shop":f.strip.ids,"empty":f.strip.empty,"missions":f.missions,"choices":f.choices,
-            "picked":f.picked,"augmentIcons":f.augment_icons,"streak":f.streak,"events":f.events,"uncertain":uncertain,"missing":missing,"inferred":f.inferred,"readMs":ms}));
+            "picked":f.picked,"augmentIcons":f.augment_icons,"streak":f.streak,"events":f.events,"uncertain":uncertain,"missing":missing,"inferred":f.inferred,"readMs":ms}),pending.at);
+        for (i, (at, data)) in pending.receipts.into_iter().enumerate() {
+            if i > 0 && pending.skipped > 0 {
+                self.missed.fetch_add(pending.skipped, Relaxed);
+            }
+            self.emit_at(&s, "hud", data, at);
+        }
     }
     pub fn shop(
         &self,
@@ -258,6 +330,7 @@ impl Log {
             return false;
         }
         let mut s = self.current.lock().unwrap();
+        s.staged = None;
         if s.active && s.serial.is_some() {
             s.serial = Some(serial);
             self.emit(
@@ -588,7 +661,7 @@ impl Writer {
             if let Some(obj) = key.as_object_mut() {
                 obj.remove("readMs");
                 obj.remove("observedChange");
-                if e.kind == "shop" {
+                if matches!(e.kind, "shop" | "hud") {
                     // A return to the same five IDs after a full read is a new
                     // observation. Its native receipt references this serial.
                     obj.insert("serial".into(), json!(e.serial));
@@ -637,6 +710,16 @@ mod tests {
     use super::*;
     use crate::reader::pieces::Piece;
     use std::sync::mpsc::Receiver;
+    impl Log {
+        fn frame(&self, f: &Frame, serial: u64, ms: u128, rolling: bool, db: &Value) {
+            let key = BoardKey {
+                serial,
+                publication: serial,
+            };
+            self.prepare(key);
+            self.board(f, key, ms, rolling, db);
+        }
+    }
     fn isolated() -> (Log, Receiver<Event>) {
         let (tx, rx) = sync_channel(128);
         let log = Log {
@@ -707,6 +790,203 @@ mod tests {
         }
         Ok(lines)
     }
+    #[test]
+    fn hud_racing_full_read_is_kept_after_the_verified_board() -> io::Result<()> {
+        let (log, rx) = isolated();
+        let db = json!({"set":19,"version":"19.2d"});
+        let mut f = board();
+        // Reproduce the painter running between publish_board and the worker's
+        // final foreground check, without windows, threads or timing sleeps.
+        let hub = crate::overlay::Hub::default();
+        hub.configure(&json!({"enabled":true}));
+        let publish = |focus, frame: &Frame| {
+            hub.publish_board(
+                focus,
+                (1, 2),
+                (1920, 1080).into(),
+                frame,
+                None,
+                10_000,
+                Some(&log),
+            )
+        };
+        assert!(publish(hub.focus_epoch() + 1, &f).is_none());
+        assert!(log.current.lock().unwrap().staged.is_none());
+        f.strip.gold = f.economy.gold;
+        let first = publish(hub.focus_epoch(), &f).unwrap();
+        log.hud(first, json!({"shown":true,"action":"留意来牌"}));
+        assert!(rx.try_recv().is_err());
+        log.board(&f, first, 18, false, &db);
+        f.economy.gold = Some(38);
+        f.strip.gold = f.economy.gold;
+        let next = publish(hub.focus_epoch(), &f).unwrap();
+        assert_ne!(first.serial, next.serial);
+        log.hud(next, json!({"shown":true,"action":"暂缓刷新"}));
+        log.board(&f, next, 22, false, &db);
+        let dir = tempfile::tempdir()?;
+        let rows = drain(&rx, dir.path())?;
+        let observed: Vec<_> = rows
+            .iter()
+            .map(|e| (e["kind"].as_str().unwrap(), e["serial"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(
+            observed,
+            [
+                ("start", first.serial),
+                ("board", first.serial),
+                ("hud", first.serial),
+                ("board", next.serial),
+                ("hud", next.serial)
+            ]
+        );
+        assert_eq!(rows[1]["data"]["gold"], 55);
+        assert_eq!(rows[3]["data"]["gold"], 38);
+        assert_eq!(rows[4]["data"], json!({"shown":true,"action":"暂缓刷新"}));
+        Ok(())
+    }
+
+    #[test]
+    fn hud_stage_is_cancelled_without_starting_a_file() -> io::Result<()> {
+        let db = json!({"set":19, "version":"19.2d"});
+        let key = BoardKey {
+            serial: 3,
+            publication: 10,
+        };
+        let dir = tempfile::tempdir()?;
+        for boundary in [
+            "pause",
+            "background",
+            "clear",
+            "disable",
+            "off",
+            "preview",
+            "scout",
+            "draft",
+            "lineup",
+            "settled",
+            "season",
+            "unreadable",
+        ] {
+            let (mut log, rx) = isolated();
+            log.base = dir.path().to_owned();
+            let mut f = board();
+            if boundary == "off" {
+                log.configure(false)?;
+            }
+            log.prepare(key);
+            log.hud(key, json!({"shown":true, "action":"private_cancelled"}));
+            match boundary {
+                "clear" => log.end("clear", None),
+                "pause" | "background" => log.gap("background"),
+                "disable" | "off" => {
+                    log.configure(false)?;
+                    log.configure(true)?;
+                }
+                "preview" => f.replay = true,
+                "scout" => f.scout = true,
+                "draft" => f.draft = true,
+                "lineup" => f.lineup_page = Some("read"),
+                "settled" => f.finished = true,
+                "season" => f.season_mismatch = Some(17),
+                _ => f = Frame::default(),
+            }
+            log.board(&f, key, 18, false, &db);
+            log.hud(key, json!({"shown":true, "action":"private_stale"}));
+            assert!(!log.active(), "{boundary}");
+            assert!(rx.try_recv().is_err(), "{boundary}");
+            assert!(log.current.lock().unwrap().staged.is_none(), "{boundary}");
+        }
+        assert!(!dir.path().join("logs").exists());
+        Ok(())
+    }
+    #[test]
+    fn old_receipts_cannot_replace_a_new_publication_or_cross_games() -> io::Result<()> {
+        let (log, rx) = isolated();
+        let db = json!({"set":19, "version":"19.2d"});
+        let mut f = board();
+        let old = BoardKey {
+            serial: 10,
+            publication: 11,
+        };
+        let newer = BoardKey {
+            serial: 10,
+            publication: 12,
+        };
+        let next = BoardKey {
+            serial: 11,
+            publication: 13,
+        };
+        log.prepare(old);
+        log.hud(old, json!({"shown":true, "action":"private_old"}));
+        log.prepare(newer);
+        log.hud(newer, json!({"shown":true, "action":"准备"}));
+        log.prepare(old);
+        log.board(&f, old, 50, false, &db);
+        log.hud(old, json!({"shown":true, "action":"private_late"}));
+        log.board(&f, newer, 52, false, &db);
+        log.hud(old, json!({"shown":true, "action":"private_earlier"}));
+        log.hud(newer, json!({"shown":true, "action":"准备"}));
+        f.round = Some("1-2".into());
+        log.prepare(next);
+        log.hud(
+            newer,
+            json!({"shown":true, "action":"private_previous_game"}),
+        );
+        log.hud(next, json!({"shown":true, "action":"新一局"}));
+        log.board(&f, next, 70, false, &db);
+        log.hud(newer, json!({"shown":true, "action":"private_late_game"}));
+        log.gap("background");
+        log.hud(next, json!({"shown":true, "action":"private_lost_focus"}));
+        let dir = tempfile::tempdir()?;
+        let rows = drain(&rx, dir.path())?;
+        let observed: Vec<_> = rows.iter().map(|r| r["kind"].as_str().unwrap()).collect();
+        assert_eq!(
+            observed,
+            ["start", "board", "hud", "end", "start", "board", "hud", "gap"]
+        );
+        assert_eq!(rows[2]["data"]["action"], "准备");
+        assert_eq!(rows[6]["data"]["action"], "新一局");
+        Ok(())
+    }
+    #[test]
+    fn hud_early_draw_and_withdrawal_are_bounded_and_separate_from_shop() -> io::Result<()> {
+        let (log, rx) = isolated();
+        let db = json!({"set":19, "version":"19.2d"});
+        let f = board();
+        let key = BoardKey {
+            serial: 5,
+            publication: 7,
+        };
+        log.prepare(key);
+        log.event(5, "shopPaint", json!("private_unverified"));
+        log.hud(key, json!({"shown":true,"action":"先留牌"}));
+        for _ in 0..5 {
+            log.hud(key, json!({"shown":true, "action":"中间状态"}));
+        }
+        log.hud(key, json!({"shown":false}));
+        assert!(rx.try_recv().is_err());
+        log.board(&f, key, 80, false, &db);
+        log.hud(key, json!({"shown":false}));
+        assert!(log.shop(&f.strip, 6, 9, Some(1), None));
+        log.hud(key, json!({"shown":true, "action":"private_old_shop"}));
+        log.hud(
+            BoardKey {
+                serial: 6,
+                publication: 8,
+            },
+            json!({"shown":false}),
+        );
+        let dir = tempfile::tempdir()?;
+        let rows = drain(&rx, dir.path())?;
+        let observed: Vec<_> = rows.iter().map(|r| r["kind"].as_str().unwrap()).collect();
+        assert_eq!(observed, ["start", "board", "hud", "hud", "shop", "hud"]);
+        assert_eq!(rows[2]["data"]["action"], "先留牌");
+        assert_eq!(rows[3]["data"]["shown"], false);
+        assert_eq!(rows[3]["dropped"], 5);
+        assert_eq!(rows[5]["serial"], 6);
+        Ok(())
+    }
+
     #[test]
     fn shop_receipts_require_the_same_live_observation() -> io::Result<()> {
         let (log, rx) = isolated();

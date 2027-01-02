@@ -374,6 +374,7 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
         let mut suspended = false;
         let focus = state.hud.focus_epoch();
         let mut serial = 0;
+        let mut observed = crate::diagnostics::BoardKey::default();
         let mut rolling = false;
         let mut result = (|| -> Result<Option<Frame>> {
             let fast = live && state.hud.fast();
@@ -681,7 +682,7 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                     .is_some_and(|u| u > begin + Duration::from_millis(950));
             pace.strip = frame.strip.clone();
             if show {
-                let Some(seq) = state.hud.publish_board(
+                let Some(key) = state.hud.publish_board(
                     focus,
                     game,
                     pace.area,
@@ -692,11 +693,13 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                     } else {
                         delay + 600
                     },
+                    (epoch == state.epoch.load(Ordering::SeqCst)).then_some(&state.log),
                 ) else {
                     suspended = true;
                     return Ok(None);
                 };
-                serial = seq;
+                serial = key.serial;
+                observed = key;
             } else if live
                 && target.is_some()
                 && (frame.lineup_page.is_some() || frame.matched)
@@ -801,13 +804,21 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
             if live && state.log.enabled() {
                 let before = state.log.active();
                 match &result {
-                    Ok(Some(f)) if target.is_none() => state.log.frame(
-                        f,
-                        serial,
-                        begin.elapsed().as_millis(),
-                        rolling,
-                        &state.lib.read().unwrap(),
-                    ),
+                    Ok(Some(f)) if target.is_none() => {
+                        // A catalogue replacement may delay acquiring this read
+                        // lock. Do not commit an early draw across a focus loss.
+                        let db = state.lib.read().unwrap();
+                        if epoch != state.epoch.load(Ordering::SeqCst)
+                            || focus != state.hud.focus_epoch()
+                            || capture.as_ref().is_none_or(|c| !c.foreground())
+                        {
+                            state.log.gap("background");
+                        } else {
+                            state
+                                .log
+                                .board(f, observed, begin.elapsed().as_millis(), rolling, &db);
+                        }
+                    }
                     Ok(Some(_)) => state.log.gap("lineup"),
                     Err(e) if e.to_string() == "等待金铲铲 PC 版启动" => {
                         state.log.end("game_exit", None)

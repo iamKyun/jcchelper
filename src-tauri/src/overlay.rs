@@ -539,8 +539,17 @@ impl Hub {
                         };
                         if ok && report {
                             let shared = app.state::<crate::StateRef>();
-                            if shared.log.enabled() {
-                                shared.log.event(serial, "hud", display_log(&v));
+                            if shared.log.enabled()
+                                && shared.live.load(std::sync::atomic::Ordering::SeqCst)
+                                && unsafe { GetForegroundWindow() == HWND(v.hwnd as _) }
+                            {
+                                shared.log.hud(
+                                    crate::diagnostics::BoardKey {
+                                        serial,
+                                        publication,
+                                    },
+                                    display_log(&v),
+                                );
                             }
                             if hud.anchor.is_some()
                                 && shared.live.load(std::sync::atomic::Ordering::SeqCst)
@@ -566,9 +575,11 @@ impl Hub {
                 if !shown {
                     if visible {
                         state.lock().unwrap().cues.stop_action();
-                        app.state::<crate::StateRef>().log.event(
-                            serial,
-                            "hud",
+                        app.state::<crate::StateRef>().log.hud(
+                            crate::diagnostics::BoardKey {
+                                serial,
+                                publication,
+                            },
                             serde_json::json!({"shown":false}),
                         );
                     }
@@ -672,6 +683,7 @@ impl Hub {
             || !frame.choices.is_empty()
             || frame.lineup_page.is_some()
             || frame.season_mismatch.is_some()
+            || s.board.as_ref().is_some_and(|old| old.restarted(frame))
         {
             s.invalidate();
             self.signal();
@@ -1156,6 +1168,7 @@ impl Hub {
     }
     // Never wake the painter with new slots and the previous holdings. A
     // merge may already have completed while another copy remains in store.
+    #[allow(clippy::too_many_arguments)]
     pub fn publish_board(
         &self,
         focus: u64,
@@ -1164,10 +1177,16 @@ impl Hub {
         frame: &crate::reader::Frame,
         frost: Option<Frost>,
         ttl: u64,
-    ) -> Option<u64> {
+        log: Option<&crate::diagnostics::Log>,
+    ) -> Option<crate::diagnostics::BoardKey> {
         let mut s = self.state.lock().unwrap();
         if s.focus_epoch != focus {
             return None;
+        }
+        // Clear the previous game's targets before this shop can reuse them.
+        // Keep the window's layout and position on the same game client.
+        if s.board.as_ref().is_some_and(|old| old.restarted(frame)) {
+            s.invalidate();
         }
         Self::publish_locked(
             &mut s,
@@ -1179,8 +1198,15 @@ impl Hub {
         );
         let serial = s.serial;
         let serial = self.prime_locked(&mut s, serial, frame, frost);
+        let key = crate::diagnostics::BoardKey {
+            serial,
+            publication: s.publication,
+        };
+        if let Some(log) = log {
+            log.prepare(key);
+        }
         self.signal();
-        Some(serial)
+        Some(key)
     }
     fn publish_locked(
         s: &mut State,
