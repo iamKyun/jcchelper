@@ -21,6 +21,8 @@ pub(crate) mod lineup;
 pub mod missions;
 #[path = "pieces.rs"]
 pub mod pieces;
+#[path = "placement.rs"]
+mod placement;
 #[path = "poster_labels.rs"]
 pub(crate) mod poster_labels;
 #[path = "readouts.rs"]
@@ -67,6 +69,8 @@ pub struct Frame {
     pub draft: bool,
     pub finished: bool,
     pub place: Option<u8>,
+    #[serde(rename = "settlementId", skip_serializing_if = "Option::is_none")]
+    pub settlement_id: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub picked: Vec<String>,
     #[serde(rename = "augmentIcons", skip_serializing_if = "Vec::is_empty")]
@@ -81,6 +85,10 @@ pub struct Frame {
     pub pc: bool,
     #[serde(rename = "match")]
     pub matched: bool,
+    // An ordinary board read that lost its anchors. Do not use the same
+    // grace period for menus, opponent views, replays or results.
+    #[serde(skip)]
+    pub board_gap: bool,
     #[serde(rename = "seasonMismatch", skip_serializing_if = "Option::is_none")]
     pub season_mismatch: Option<u64>,
     #[serde(rename = "lineupPage", skip_serializing_if = "Option::is_none")]
@@ -126,11 +134,13 @@ impl Region {
 struct Cache {
     data: Frame,
     obscured_shop: bool,
-    stamps: [Option<(Instant, Vec<u8>)>; 11],
+    stamps: [Option<(Instant, Vec<u8>)>; 12],
     header: scenes::Cues,
     right: scenes::Cues,
     left: scenes::Cues,
     context: scenes::Cues,
+    end_controls: placement::Evidence,
+    settlement: Option<placement::Settlement>,
     pc_wallet: readouts::Economy,
     classic_wallet: readouts::Economy,
     enemy_bars: bool,
@@ -156,8 +166,8 @@ impl ScanMode {
         matches!(self, Self::Game { .. })
             && previous.data.replay
             && !has_shop
-            && !previous.menu
-            && !previous.header.result
+            // A replay's result screen can hide the toolbar for several frames.
+            && (!previous.menu || previous.header.end.result())
     }
 }
 #[test]
@@ -174,9 +184,18 @@ fn forced_game_reads_keep_replay_isolation_but_imports_start_fresh() {
     assert!(!ScanMode::Screenshot.carries_replay(&cache, false));
     cache.menu = true;
     assert!(!refresh.carries_replay(&cache, false));
+    cache.header = scenes::Cues::read(
+        &[Line {
+            s: "对局结算".into(),
+            x: 0.,
+            y: 0.,
+            h: 12.,
+        }],
+        &[],
+    );
+    assert!(refresh.carries_replay(&cache, false));
     cache.menu = false;
-    cache.header.result = true;
-    assert!(!refresh.carries_replay(&cache, false));
+    assert!(refresh.carries_replay(&cache, false));
 }
 impl Cache {
     // A few pixels distinguish 84 from 64. A coarse cache key for the
@@ -1028,6 +1047,41 @@ impl Reader {
     pub fn scan(&mut self, src: Pixels, force: bool) -> Result<Frame> {
         self.scan_game(src, force, None, false)
     }
+    fn read_result(
+        &mut self,
+        src: &Pixels,
+        mode: ScanMode,
+        output: &mut Frame,
+        primary: placement::Evidence,
+        previous: Option<placement::Settlement>,
+    ) -> Result<()> {
+        if output.replay || !primary.result() || self.cache.lineup_hint {
+            return Ok(());
+        }
+        // Both page headers and centre banners can appear before the rank animates in.
+        // Re-read just the title panel when it changes. Never cache a rank on a board.
+        let panel = Region(275, 48, 725, 425);
+        let refresh = self.cache.changed(9, panel, src, previous.is_none());
+        let mut end = previous.unwrap_or_default();
+        if refresh {
+            let lines = self.read_text(src, panel, 1800, true)?;
+            end.detail = scenes::Cues::read(&lines, &[]).end;
+            if primary.merge(end.detail).needs_rank() {
+                let raw = self.read_text(src, panel, 1800, false)?;
+                end.detail = end.detail.merge(scenes::Cues::read(&raw, &[]).end);
+            }
+        }
+        if !primary.merge(end.detail).result() {
+            return Ok(());
+        }
+        output.finished = true;
+        output.place = end.resolve(primary);
+        if matches!(mode, ScanMode::Game { .. }) {
+            output.settlement_id = Some(end.id());
+            self.cache.settlement = Some(end);
+        }
+        Ok(())
+    }
     pub(crate) fn scan_game(
         &mut self,
         src: Pixels,
@@ -1077,6 +1131,8 @@ impl Reader {
             self.previous = Observation::default();
             self.tracks = tracking::Tracks::default();
         }
+        // A non-result, a forced read or any early return ends the previous sequence.
+        let previous_end = self.cache.settlement.take();
         let mut output = Frame {
             replay,
             width: w,
@@ -1092,6 +1148,18 @@ impl Reader {
             let lines = self.read_text(&src, HEAD, 2800, false)?;
             self.cache.lineup_hint = lineup::hint(&lines);
             self.cache.header = scenes::Cues::read(&lines, &self.augments);
+            if !replay
+                && rail.is_none()
+                && !self.cache.lineup_hint
+                && self.cache.header.end.retry_heading(&lines)
+            {
+                let retry = self.read_text(&src, HEAD, 1800, true)?;
+                self.cache.header.end = self
+                    .cache
+                    .header
+                    .end
+                    .merge(scenes::Cues::read(&retry, &[]).end);
+            }
             self.cache.menu = lines.iter().any(|l| self.menu.is_match(&l.s));
             self.cache.combat = lines.iter().any(|l| {
                 ["战斗环节", "战斗阶段", "战斗中", "对战阶段"]
@@ -1133,7 +1201,7 @@ impl Reader {
             self.archive.reset();
         }
         let allow_page = !replay
-            && !self.cache.header.result
+            && !self.cache.header.end.result()
             && !self.cache.header.scout
             && !self.cache.header.draft
             && self.mismatch.is_none();
@@ -1158,22 +1226,11 @@ impl Reader {
             self.cache.stamps[1..].fill(None);
             return Ok(output);
         }
-        if self.cache.header.result || self.cache.menu {
+        if self.cache.header.end.result() || self.cache.menu {
             if self.mismatch.take().is_some() {
                 self.cache.stamps[1] = None;
             }
-            if self.cache.header.result {
-                output.finished = true;
-                output.place = self.cache.header.place;
-                if output.place.is_none() {
-                    let region = Region(265, 55, 735, 436);
-                    if self.cache.changed(9, region, &src, force) {
-                        let lines = self.read_text(&src, region, 2200, true)?;
-                        self.cache.data.place = scenes::Cues::read(&lines, &[]).place;
-                    }
-                    output.place = self.cache.data.place;
-                }
-            }
+            self.read_result(&src, mode, &mut output, self.cache.header.end, previous_end)?;
             self.previous = Observation::default();
             self.tracks = tracking::Tracks::default();
             self.recognizer.clear_transient();
@@ -1438,6 +1495,14 @@ impl Reader {
             if self.cache.changed(8, region, &src, force) {
                 let lines = self.read_text(&src, region, 2100, true)?;
                 self.cache.context = scenes::Cues::read(&lines, &[]);
+                if !replay && rail.is_none() && self.cache.context.end.retry_heading(&lines) {
+                    let retry = self.read_text(&src, region, 1800, true)?;
+                    self.cache.context.end = self
+                        .cache
+                        .context
+                        .end
+                        .merge(scenes::Cues::read(&retry, &[]).end);
+                }
             }
         } else {
             self.cache.context = scenes::Cues::default();
@@ -1449,14 +1514,45 @@ impl Reader {
             &self.cache.left,
             &self.cache.context,
         ];
-        if cues.iter().any(|c| c.result) {
-            output.finished = true;
-            output.place = cues.iter().find_map(|c| c.place);
+        let mut end = cues
+            .iter()
+            .fold(placement::Evidence::default(), |acc, c| acc.merge(c.end));
+        if !replay
+            && rail.is_none()
+            && !self.cache.combat
+            && !self.cache.lineup_hint
+            && !self.cache.panels
+            && self.cache.data.round.is_none()
+            && !end.result()
+            && end.place().is_some()
+            && self.cache.context.end.place().is_some()
+        {
+            // A detached rank in the centre is not enough. The narrow button
+            // row is scanned only after the shop, gold and stage have gone.
+            let buttons = Region(292, 837, 964, 978);
+            let mut controls = self.cache.end_controls;
+            if self.cache.changed(11, buttons, &src, force) {
+                let rows = self.read_text(&src, buttons, 2100, true)?;
+                controls = placement::Evidence::controls(&rows);
+                self.cache.end_controls = controls;
+            }
+            end = end.merge(controls);
+        } else {
+            self.cache.stamps[11] = None;
+        }
+        if end.result() {
+            self.read_result(&src, mode, &mut output, end, previous_end)?;
             self.previous = Observation::default();
             self.tracks = tracking::Tracks::default();
             self.recognizer.clear_transient();
             return Ok(output);
         }
+        let cues = [
+            &self.cache.header,
+            &self.cache.right,
+            &self.cache.left,
+            &self.cache.context,
+        ];
         if cues.iter().any(|c| c.draft) {
             output.draft = true;
             output.round = self.cache.data.round.clone();
@@ -1519,6 +1615,7 @@ impl Reader {
                     && (c.round.is_some() || c.pieces.len() >= 2 || c.economy.hp.is_some())));
         output.scout = scout;
         if !output.matched {
+            output.board_gap = !self.cache.panels && !scout && !replay && self.mismatch.is_none();
             self.previous = Observation::default();
             self.tracks = tracking::Tracks::default();
             self.cache.data.units.clear();

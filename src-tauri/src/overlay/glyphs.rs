@@ -23,11 +23,13 @@ pub(super) enum Glyph {
     Wait,
     Save,
     Equip,
-    // These four repeat existing app actions. Reuse the same illustrations.
+    // These three repeat existing app actions. Reuse the same illustrations.
     Next,
-    Gem,
     Unlock,
     Sell,
+    // These silhouette the shop slot. Preserve the width of the wings.
+    Gem,
+    ShopCrown,
 }
 
 const CELL: u32 = 96;
@@ -51,7 +53,8 @@ impl Glyph {
         match self {
             Self::Next => decode(include_bytes!("../../../ui/icons/back.png"))
                 .map(|img| image::imageops::flip_horizontal(&img)),
-            Self::Gem => decode(include_bytes!("../../../ui/icons/gear.png")),
+            Self::Gem => decode(include_bytes!("../../assets/overlay/shop-gem.png")),
+            Self::ShopCrown => decode(include_bytes!("../../assets/overlay/shop-crown.png")),
             Self::Unlock => decode(include_bytes!("../../../ui/icons/unlock.png")),
             Self::Sell => decode(include_bytes!("../../../ui/icons/coins.png")),
             _ => {
@@ -70,8 +73,8 @@ impl Glyph {
             }
         }
     }
-    fn scaled(self, side: f32) -> Option<Rc<Pixmap>> {
-        let size = (side.round() as u32).clamp(7, CELL);
+    fn scaled(self, height: f32) -> Option<Rc<Pixmap>> {
+        let size = (height.round() as u32).clamp(7, CELL);
         TILES.with(|tiles| {
             let mut cache = tiles.borrow_mut();
             if let Some(tile) = cache
@@ -81,7 +84,14 @@ impl Glyph {
             {
                 return Some(tile.image.clone());
             }
-            let image = Rc::new(bitmap(self.source()?, size, size)?);
+            let source = self.source()?;
+            let width = match self {
+                Self::Gem | Self::ShopCrown => {
+                    (source.width() * size + source.height() / 2) / source.height()
+                }
+                _ => size,
+            };
+            let image = Rc::new(bitmap(source, width, size)?);
             if cache.len() >= LIMIT {
                 cache.pop_front();
             }
@@ -94,10 +104,13 @@ impl Glyph {
         })
     }
 
-    pub(super) fn draw(self, canvas: &mut Canvas, x: f32, y: f32, side: f32) {
-        if let Some(tile) = self.scaled(side) {
-            let half = tile.width() as f32 / 2.;
-            canvas.blit(&tile, (x - half).round(), (y - half).round());
+    pub(super) fn draw(self, canvas: &mut Canvas, x: f32, y: f32, height: f32) {
+        if let Some(tile) = self.scaled(height) {
+            canvas.blit(
+                &tile,
+                x - tile.width() as f32 / 2.,
+                y - tile.height() as f32 / 2.,
+            );
         }
     }
 }
@@ -130,11 +143,16 @@ mod tests {
             let mut images = Vec::<Rc<Pixmap>>::new();
             for glyph in [
                 Up, Down, Back, Keep, Move, Augment, Buy, Carry, Coin, Level, Roll, Stop, Guard,
-                Wait, Save, Equip, Next, Gem, Unlock, Sell,
+                Wait, Save, Equip, Next, Unlock, Sell, Gem, ShopCrown,
             ] {
                 let tile = glyph.scaled(size).unwrap();
                 assert!(Rc::ptr_eq(&tile, &glyph.scaled(size).unwrap()));
-                assert_eq!(tile.width(), size as u32);
+                assert_eq!(tile.height(), size as u32);
+                if matches!(glyph, Gem | ShopCrown) {
+                    assert!(tile.width() > tile.height());
+                } else {
+                    assert_eq!(tile.width(), tile.height());
+                }
                 assert!(
                     tile.pixels().iter().filter(|p| p.alpha() > 150).count() >= 10,
                     "{glyph:?}"

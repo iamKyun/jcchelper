@@ -54,7 +54,7 @@ console.log('Verified '+count+' embedded Windows icon sizes in '+(installer?'Set
 // The native coach and field are drawn from Rust include_bytes!, outside
 // both the Windows icon group and the WebView. NSIS compresses its payload.
 if(!installer){
-  for(const name of ['corgi.png','actions.png']){
+  for(const name of ['corgi.png','actions.png','shop-crown.png','shop-gem.png']){
     const art=fs.readFileSync(path.join(__dirname,'../src-tauri/assets/overlay',name));
     assert.ok(art.length && exe.includes(art),'Missing or stale in-game artwork: '+name);
   }

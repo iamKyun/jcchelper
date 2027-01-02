@@ -223,7 +223,7 @@ for(const key of ['librarySmall','reviewSmall']){
   assert.equal(smoke[key].width,smoke.aboutSmall.width,key);
   assert.equal(smoke[key].height,smoke.aboutSmall.height,key);
 }
-for(const field of ['libraryFull','libraryMerged','reviewFull','tabHistory','libraryReturn','librarySettlement','guideReturn','reviewReading','matchReturnLive','reviewLayout','reviewControls'])assert.equal(smoke[field],true,field);
+for(const field of ['libraryFull','libraryMerged','reviewFull','tabHistory','libraryReturn','librarySettlement','guideReturn','reviewReading','matchReturnLive','reviewLayout','reviewControls','reviewRank'])assert.equal(smoke[field],true,field);
 assert.match(smoke.emptyMessage,/剪贴板里没有图片/);
 assert.match(smoke.badImageMessage,/未识别到棋盘/);
 assert.match(smoke.goodMessage,/已从剪贴板导入/);

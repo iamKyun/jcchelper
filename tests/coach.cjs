@@ -35,6 +35,7 @@ require('./equipment.cjs');
 require('./directions.cjs');
 require('./outlook.cjs');
 require('./decision.cjs');
+require('./review-settlement.cjs');
 require('./scouting.cjs');
 require('./position-study.cjs');
 {

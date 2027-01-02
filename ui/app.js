@@ -502,8 +502,9 @@ document.addEventListener('click',e=>{
       if(previous!==tab)Sounds.play('switch');
       break;
     }
-    case 'live':TargetScan.cancel();if(live)send('stop');else start();break;
+    case 'live':TargetScan.cancel();if(live){stopSettlement();send('stop');}else start();break;
     case 'reviewTurn':Journal.select(+id,el.dataset.step);break;
+    case 'reviewRank':ReviewRank.show();break;
     case 'clearReview':
       if(!el.dataset.yes){el.dataset.yes='1';Actions.set(el,'check','再次点击清除所有本机复盘和偏好','确认清空');Actions.hint(el,true);break;}
       Journal.clear();Journal.paint(true);break;
@@ -557,6 +558,7 @@ let importing=false,pasteTab=null;
 // The library owns guide images. Live board pastes stay local and cannot become imports.
 function pasteBoard(){
   if(!native||!db||importing||dialog.open||Settings.visible())return;
+  stopSettlement();
   TargetScan.cancel();importing=true;pasteTab=tab;
   native.core.invoke('dispatch',{msg:{type:'paste'}}).catch(error=>{importing=false;pasteTab=null;toast(String(error));});
 }
@@ -566,8 +568,22 @@ document.addEventListener('paste',event=>{
   if(tab!=='live'||document.querySelector(':popover-open'))return;
   event.preventDefault();pasteBoard();
 });
+// A menu may appear between the last board and the result screen. Keep the
+// live session through that gap, but never through a pause or another source.
+let settlementBoard=0;
+function stopSettlement(){
+  settlementBoard=0;
+  Journal.stopSettlement();
+}
 function frame(data){
   const f=data.frame;
+  const reliable=live&&data.source==='live'&&!data.held&&!importing&&!f.fromPaste&&!f.replay&&
+    !f.seasonMismatch&&!mismatch&&!f.scout&&!f.draft&&!f.lineupPage&&!data.scanRequest;
+  if(!reliable)stopSettlement();
+  else if(!f.finished){
+    Journal.stopSettlement();
+    if(f.match)settlementBoard=Date.now();
+  }
   if(live&&data.source==='live'){
     // Keep a replay separate from both the previous and next live session.
     if(f.replay)data={...data,source:'replay'};
@@ -594,8 +610,16 @@ function frame(data){
   if(live&&data.source==='live'){
     if(f.finished){
       TargetScan.cancel();
+      if(!reliable)return;
       if(Journal.active()||Coach.hasSession()||Lineup.custom){
-        Journal.finish(f.place);clearBoard();source='live';signal='已结算 · 复盘已更新';render(true);
+        // Match the native last-board expiry. An idle menu cannot keep an
+        // old record eligible for an unrelated result indefinitely.
+        const age=Date.now()-settlementBoard;
+        Journal.finish(f.place,settlementBoard&&age>=0&&age<=40000?f.settlementId:null);
+        settlementBoard=0;
+        clearBoard();source='live';signal='已结算 · 复盘已更新';render(true);
+      }else if(Journal.latePlace(f.place,f.settlementId)){
+        signal='已结算 · 复盘名次已更新';setStatus();
       }
       return;
     }
@@ -706,6 +730,7 @@ function receive(msg){
     case 'progress':LibrarySync.progress(data);break;
     case 'syncIssue':LibrarySync.failed(data);break;
     case 'error':
+      stopSettlement();
       if(live&&data==='等待金铲铲 PC 版启动'&&(mismatch||Coach.hasSession()||Journal.active())){
         Journal.finish();clearBoard();source='live';
       }
@@ -714,10 +739,12 @@ function receive(msg){
       render();break;
     case 'importDone':importing=false;pasteTab=null;if(data)toast(data);break;
     case 'suspended':
+      stopSettlement();
       if(live){signal='切回游戏后继续识别';if(state)state.held=true;render();}
       break;
     case 'frame':frame(data);break;
     case 'live':{
+      stopSettlement();
       const wasLive=live;
       if(!data)TargetScan.cancel();
       if(wasLive&&!data)Sounds.stopSalute();

@@ -1,19 +1,17 @@
 //! Positive scene markers only. These strings live inside the OCR pass; never persist OCR text.
-use super::Line;
+use super::{placement::Evidence, Line};
 
 #[derive(Clone, Default)]
 pub(super) struct Cues {
     pub scout: bool,
     pub draft: bool,
-    pub result: bool,
-    pub place: Option<u8>,
+    pub end: Evidence,
     pub picked: Vec<String>,
 }
 impl Cues {
     pub fn read(lines: &[Line], augments: &[(String, String)]) -> Self {
         let mut cues = Self::default();
         let mut has_augments = false;
-        let mut placements = 0u16;
         for row in lines {
             let s = &row.s;
             let any = |keys: &[&str]| keys.iter().any(|t| s.contains(t));
@@ -41,39 +39,11 @@ impl Cues {
                 "共享征召",
                 "选秀倒计时",
             ]);
-            cues.result |= any(&[
-                "对局结算",
-                "本局排名",
-                "最终排名",
-                "本局名次",
-                "结算详情",
-                "再来一局",
-                "本局结算",
-            ]);
             has_augments |= any(&["已选强化", "我的强化", "已选海克斯", "已获得强化"]);
-            // OCR sometimes confuses both 名 glyphs with the same character.
-            // Accept that shape only in a complete, explicitly ranked headline.
-            let numbered = s.split_once('第').and_then(|(prefix, rank)| {
-                let mut chars = rank.chars();
-                let n = chars.next()?.to_digit(10)?;
-                let suffix = chars.next()?;
-                let repeated = prefix.chars().count() == 4
-                    && (prefix.starts_with("本局排") || prefix.starts_with("最终排"))
-                    && prefix.ends_with(suffix)
-                    && !suffix.is_ascii()
-                    && chars.next().is_none();
-                cues.result |= repeated;
-                (suffix == '名' || repeated).then_some(n)
-            });
-            let direct = ["本局排名", "最终排名", "本局名次"]
-                .iter()
-                .find_map(|prefix| s.strip_prefix(prefix)?.parse::<u32>().ok());
-            if let Some(n @ 1..=8) = numbered.or(direct) {
-                placements |= 1 << n;
-            }
         }
-        if placements.count_ones() == 1 {
-            cues.place = Some(placements.trailing_zeros() as u8);
+        cues.end = Evidence::read(lines);
+        if cues.scout || cues.draft {
+            cues.end.block();
         }
         if has_augments {
             cues.picked = lines
@@ -108,15 +78,15 @@ mod tests {
     #[test]
     fn scene_is_not_inferred_from_an_ordinary_task_or_candidate() {
         let a = read(&["飞升", "选秀前刷新", "第2名"]);
-        assert!(!a.draft && !a.result && !a.scout && a.picked.is_empty());
+        assert!(!a.draft && !a.end.result() && !a.scout && a.picked.is_empty());
         assert!(read(&["返回我的棋盘"]).scout);
         assert!(read(&["选秀阶段"]).draft);
-        assert_eq!(read(&["本局排徭第3徭"]).place, Some(3));
-        assert!(!read(&["本局排位第3回合"]).result);
-        assert_eq!(read(&["对局结算", "第4名", "第2名"]).place, None);
+        assert_eq!(read(&["本局排徭第3徭"]).end.place(), Some(3));
+        assert!(!read(&["本局排位第3回合"]).end.result());
+        assert_eq!(read(&["对局结算", "第4名", "第2名"]).end.place(), None);
         let result = read(&["本局排名", "第4名"]);
-        assert!(result.result);
-        assert_eq!(result.place, Some(4));
+        assert!(result.end.result());
+        assert_eq!(result.end.place(), Some(4));
         assert_eq!(read(&["我的强化", "飞升"]).picked, vec!["2021"]);
     }
 }

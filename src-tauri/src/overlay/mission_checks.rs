@@ -274,11 +274,17 @@ pub(crate) fn linked_preview(icons: &Path, file: &Path, plans: &[Value]) -> anyh
             y + 16,
         );
         if let Some(m) = list.first() {
-            let mut strip = Canvas::new(1536, 32)?;
+            let mut strip = Canvas::new(1536, shop_height(22))?;
             paint_shop(&mut strip, 2560, 22., &list);
             let x = 2560 * m.center as i32 / 1000 - 512;
-            let pointer =
-                image::imageops::crop_imm(&strip.image(), (x - 44) as u32, 0, 88, 32).to_image();
+            let pointer = image::imageops::crop_imm(
+                &strip.image(),
+                (x - 44) as u32,
+                0,
+                88,
+                shop_height(22) as u32,
+            )
+            .to_image();
             image::imageops::overlay(&mut sheet, &pointer, 514, y + 17);
         }
     }
@@ -578,7 +584,7 @@ fn shop_approval_changes_only_the_badge_center() -> anyhow::Result<()> {
                 // Both the illustrated bag and the verb fit inside one 52px
                 // centre plate. No pixel may cross the shop rail into the card.
                 assert!(
-                    x.abs_diff(768) <= 26 && (1..=26).contains(&y),
+                    x.abs_diff(768) <= 26 && (1..=31).contains(&y),
                     "badge overflow at {x},{y}"
                 );
                 count += 1;

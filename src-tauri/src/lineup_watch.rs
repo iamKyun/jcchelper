@@ -233,7 +233,7 @@ fn valid_panel(lines: &[Line], db: &Value) -> bool {
         return false;
     }
     let cues = scenes::Cues::read(lines, &[]);
-    if cues.draft || cues.result || cues.scout {
+    if cues.draft || cues.end.result() || cues.scout {
         return false;
     }
     for line in lines {

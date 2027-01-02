@@ -285,9 +285,9 @@ impl Capture {
         }
     }
     pub fn read<T>(&self, process: impl FnOnce(Pixels<'_>) -> Result<T>) -> Result<T> {
-        match self.read_region(None, process)? {
+        match self.board(process)? {
             Read::Frame(frame) => Ok(frame),
-            Read::Idle => bail!("暂时没有画面"),
+            Read::Idle => bail!("暂时没有画面，请检查全屏模式或窗口状态"),
             Read::Resized => bail!("窗口分辨率已改变，正在重新适配"),
         }
     }
@@ -302,6 +302,14 @@ impl Capture {
             (rect.right as usize, rect.bottom as usize) == area.client
                 && self.item.Size().ok() == Some(self.size)
         })
+    }
+    // A static surface may exhaust the WGC queue without losing the window.
+    // Only the live reader can decide whether a previous pin is still valid.
+    pub(crate) fn board<T>(
+        &self,
+        process: impl FnOnce(Pixels<'_>) -> Result<T>,
+    ) -> Result<Read<T>> {
+        self.read_region(None, process)
     }
     // Never wait on a static game frame. A layout change requires a full read.
     pub fn shop<T>(
@@ -321,11 +329,8 @@ impl Capture {
             if let Ok(frame) = self.pool.TryGetNextFrame() {
                 break frame;
             }
-            if shop.is_some() {
+            if shop.is_some() || Instant::now() >= deadline {
                 return Ok(Read::Idle);
-            }
-            if Instant::now() >= deadline {
-                bail!("暂时没有画面，请检查全屏模式或窗口状态");
             }
             thread::sleep(Duration::from_millis(24));
         };

@@ -2909,6 +2909,25 @@
     stepReview('prev').click();
     check.reviewControls&&=reviewSelected()&&!q('.reviewNotes')?.textContent.includes('单轮掉血较多');
     audit();await snap('reviewSmall');
+    {
+      const rankEdit=()=>q('#review [data-do=reviewRank]');
+      const changeRank=n=>{
+        rankEdit().click();
+        const form=q('#reviewRankForm');
+        const fits=form&&form.scrollWidth<=form.clientWidth+1&&form.querySelectorAll('.rankGrid input').length===8;
+        form.querySelector('input[value="'+n+'"]').click();
+        form.querySelector('button[type=submit]').click();
+        return fits&&!q('#dialog').open&&reviewSelected();
+      };
+      rankEdit().click();
+      q('#reviewRankForm input[value="7"]').click();
+      q('#reviewRankForm [data-do="close"]').click();
+      check.reviewRank=Journal.selected()?.place===3&&!q('#dialog').open&&changeRank('unknown')&&
+        Journal.selected()?.place===null&&hasCaption('#review .rankEdit','补录名次')&&
+        changeRank(1)&&Journal.selected()?.place===1&&Journal.selected()?.placeSource==='manual'&&
+        q('#reviewSelect').textContent.includes('第 1 名')&&hasCaption('#review .rankEdit','更正名次')&&
+        changeRank(3)&&Journal.selected()?.place===3;
+    }
     q('nav [data-id=library]').click();
     if(Guide.active())guideBack();
     filterLibrary('all');

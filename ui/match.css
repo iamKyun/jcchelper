@@ -258,3 +258,27 @@
   .reviewRow small {font-size:11px}
 }
 @media(max-width:1150px){header:after {display:none}}
+
+.reviewTurnHead small .rankEdit{height:28px;gap:4px;padding-inline:8px;font-size:12px;border-radius:9px}
+.reviewTurnHead small .rankSource{font-style:normal;color:var(--muted)}
+#dialog:has(#reviewRankForm){width:min(410px,94%)}
+#reviewRankForm{display:grid;gap:8px}
+#reviewRankForm p{margin:0;line-height:1.55;overflow-wrap:anywhere}
+#reviewRankForm .rankGame{font-size:16px;font-weight:700;color:var(--light)}
+#reviewRankForm .rankDate,#reviewRankForm .rankNote{color:var(--muted);font-size:12px}
+#reviewRankForm fieldset{margin:5px 0 0;padding:0;border:0;min-width:0}
+#reviewRankForm legend{padding:0 0 9px;color:var(--text);font-size:13px;font-weight:600}
+.rankGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.rankGrid label{position:relative;cursor:pointer}
+.rankGrid input{position:absolute;width:1px;height:1px;opacity:0}
+.rankGrid span{width:100%;height:44px;display:flex;align-items:center;justify-content:center;gap:3px;border-radius:12px;border:1px solid var(--frame);background:var(--s2);font-size:18px;font-weight:700;color:var(--light)}
+.rankGrid small{font-size:12px;font-weight:400}
+.rankGrid label:hover span{border-color:var(--accent-line);background:var(--hover)}
+.rankGrid input:checked+span{background:var(--primary);color:var(--on-primary);border-color:var(--accent-line)}
+.rankGrid input:checked+span small{color:inherit}
+.rankGrid input:focus-visible+span{outline:2px solid var(--buy);outline-offset:2px}
+#reviewRankForm .rankUnknown{display:inline-flex;align-items:center;gap:5px;margin-top:12px;font-size:13px;cursor:pointer}
+#reviewRankForm .rankUnknown input{width:15px;height:15px;margin:0;accent-color:var(--swatch)}
+.rankFooter{display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:9px}
+.rankFooter button{display:inline-flex;align-items:center;gap:6px;padding:0 13px;height:34px}
+.rankFooter .primary svg{height:17px;width:17px}

@@ -1,10 +1,13 @@
 //! Read-only, non-activating coach. Only the mascot receives clicks on its own surface.
+mod continuity;
+mod release_drag;
 use crate::reader::shop::{center, Strip};
 use crate::viewport::Viewport;
 use serde_json::Value;
 use std::{
     sync::{
-        mpsc::{sync_channel, RecvTimeoutError, SyncSender},
+        atomic::{AtomicU32, Ordering},
+        mpsc::{sync_channel, RecvTimeoutError, SyncSender, TryRecvError},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -196,6 +199,7 @@ struct State {
     full_read: bool,
     anchors: Vec<(String, i32, i32)>,
     until: Option<Instant>,
+    pin_until: Option<Instant>,
     enabled: bool,
     fast: bool,
     roll: Option<rolling::Window>,
@@ -225,6 +229,7 @@ impl State {
         self.approved = None;
         self.cues.invalidate();
         self.until = None;
+        self.pin_until = None;
         self.board = None;
         self.full_read = false;
         self.roll = None;
@@ -301,6 +306,7 @@ impl State {
 pub struct Hub {
     state: Arc<Mutex<State>>,
     wake: std::sync::OnceLock<SyncSender<()>>,
+    painter: Arc<AtomicU32>,
 }
 fn short(v: &Value, limit: usize) -> String {
     v.as_str()
@@ -317,9 +323,18 @@ impl Hub {
             return;
         }
         let state = self.state.clone();
+        let painter = self.painter.clone();
         std::thread::spawn(move || {
             crate::low_priority();
             let mut hud = Windows::with_icons(dir);
+            unsafe {
+                // Create the thread message queue before publishing its ID.
+                let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
+                painter.store(
+                    windows::Win32::System::Threading::GetCurrentThreadId(),
+                    Ordering::Release,
+                );
+            }
             loop {
                 let delay = if hud.button.pressed() {
                     8
@@ -330,8 +345,23 @@ impl Hub {
                 } else {
                     900
                 };
-                if let Err(RecvTimeoutError::Disconnected) =
-                    rx.recv_timeout(Duration::from_millis(delay))
+                if hud.visible() {
+                    // The initial press must wake the thread before the cursor
+                    // leaves a small grip. Do not spin on high-polling moves.
+                    match rx.try_recv() {
+                        Err(TryRecvError::Disconnected) => break,
+                        Err(TryRecvError::Empty) => unsafe {
+                            let _ = MsgWaitForMultipleObjectsEx(
+                                None,
+                                delay,
+                                QS_MOUSEBUTTON | QS_SENDMESSAGE | QS_POSTMESSAGE,
+                                MWMO_INPUTAVAILABLE,
+                            );
+                        },
+                        Ok(()) => {}
+                    }
+                } else if let Err(RecvTimeoutError::Disconnected) =
+                    rx.recv_timeout(Duration::from_millis(delay.into()))
                 {
                     break;
                 }
@@ -342,6 +372,15 @@ impl Hub {
                         if let Some(action) = hud.button.handle(&m) {
                             input = Some(action);
                         }
+                        if m.message == WM_LBUTTONDOWN
+                            && hud.button.pressed()
+                            && hud
+                                .last
+                                .as_ref()
+                                .is_some_and(|(v, _, _)| Windows::screen_origin(v).is_ok())
+                        {
+                            hud.button.begin_follow();
+                        }
                         let _ = DispatchMessageW(&m);
                     }
                 }
@@ -351,7 +390,8 @@ impl Hub {
                 let mut s = state.lock().unwrap();
                 let serial = s.serial;
                 let publication = s.publication;
-                let active = s.enabled && s.until.is_some_and(|u| u > Instant::now());
+                let now = Instant::now();
+                let active = s.pin_live(now) || s.enabled && s.until.is_some_and(|u| u > now);
                 let (detailed, position) = (s.view.detailed, s.view.position);
                 let mut preview = None;
                 if hud.button.pressed() || input.is_some() {
@@ -383,7 +423,10 @@ impl Hub {
                         hud.button.cancel();
                     }
                 }
-                let mut view = active.then(|| s.view.clone());
+                let (mut view, advice) = match s.caption(now) {
+                    Some((v, live)) => (Some(v), live),
+                    None => (None, false),
+                };
                 drop(s);
                 if let Some(v) = view.as_mut() {
                     if v.detailed != detailed {
@@ -405,7 +448,7 @@ impl Hub {
                                 || old.strip.ids != v.strip.ids
                                 || old.combat != v.combat
                         });
-                        let mut report = changed;
+                        let mut report = advice && changed;
                         let ok = match hud.present(&v, cursor) {
                             Ok(true) => {
                                 // The next publication already signalled a repaint.
@@ -413,8 +456,13 @@ impl Hub {
                                 // down the button, abort a drag or log stale marks.
                                 let mut current = state.lock().unwrap();
                                 report &= current.serial == serial && current.view.plan == v.plan;
-                                let ok = current.can_show(&v);
-                                if !ok || hud.anchor.is_none() {
+                                let ok = if advice {
+                                    current.can_show(&v)
+                                } else {
+                                    current.pin_live(Instant::now())
+                                        && current.view.same_surface(&v)
+                                };
+                                if !ok || !advice || hud.anchor.is_none() {
                                     current.cues.stop_voice();
                                 }
                                 if let Some(cue) = current.take_cue(
@@ -432,7 +480,14 @@ impl Hub {
                                         crate::sound::play(cue);
                                     }
                                 }
-                                ok
+                                if ok {
+                                    true
+                                } else {
+                                    report = false;
+                                    let waiting = current.fallback(&v, preview);
+                                    drop(current);
+                                    hud.recover_pin(waiting, cursor)
+                                }
                             }
                             Ok(false) => {
                                 if state.lock().unwrap().lost_surface(serial, publication, &v) {
@@ -446,8 +501,15 @@ impl Hub {
                                 }
                                 false
                             }
-                            // A temporary paint failure should not discard a valid decision.
-                            Err(_) => false,
+                            Err(_) => {
+                                // Leave the actual decision available for the next redraw.
+                                report = false;
+                                let mut current = state.lock().unwrap();
+                                current.cues.stop_voice();
+                                let waiting = current.fallback(&v, preview);
+                                drop(current);
+                                hud.recover_pin(waiting, cursor)
+                            }
                         };
                         if ok && report {
                             let shared = app.state::<crate::StateRef>();
@@ -491,11 +553,18 @@ impl Hub {
                     hud.clear_tip();
                 }
             }
+            painter.store(0, Ordering::Release);
         });
     }
     fn signal(&self) {
-        if let Some(tx) = self.wake.get() {
-            let _ = tx.try_send(());
+        if self.wake.get().is_some_and(|tx| tx.try_send(()).is_ok()) {
+            let id = self.painter.load(Ordering::Acquire);
+            if id != 0 {
+                // Wake only our own overlay thread. Coalesce repeated reads.
+                let _ = unsafe {
+                    PostThreadMessageW(id, WM_NULL, Default::default(), Default::default())
+                };
+            }
         }
     }
     // Return true only on a hidden -> enabled transition. Require fresh targets
@@ -629,6 +698,7 @@ impl Hub {
         if !s.enabled || s.serial != serial {
             return serial;
         }
+        s.confirm_board();
         let frost = frost.filter(|sample| {
             sample.position == s.view.position
                 && sample.zoom == s.view.zoom
@@ -1009,9 +1079,12 @@ impl Hub {
         s.publication = s.publication.wrapping_add(1);
         // A fresh strip cannot validate a board after a gap in capture. Retire
         // the entire decision before waking the painter, even for the same shop.
-        let expired = s.until.is_some_and(|t| t <= Instant::now());
+        let now = Instant::now();
+        let expired = s.until.is_some_and(|t| t <= now);
         if (s.view.hwnd, s.view.pid) != game || s.view.viewport != viewport || expired {
+            let pin = s.same_pin(game, viewport, now);
             s.invalidate();
+            s.pin_until = pin;
         } else if s.view.strip != strip || s.view.combat != combat {
             s.cues.invalidate();
             s.full_read = false;
@@ -1441,7 +1514,8 @@ pub fn load_fonts(app: &tauri::AppHandle) {
 }
 
 fn shop_height(f: i32) -> i32 {
-    (f * 13 + 9) / 10
+    // Leave a clear gap above the game's own circular card badge.
+    (f * 19 + 9) / 10
 }
 
 fn shop_top(v: &View, h: i32, f: i32) -> i32 {
@@ -1825,7 +1899,11 @@ impl Windows {
                 glass::contains(pt.x - pos.x - x, pt.y - pos.y - y, scale, height)
             });
         let focus_changed = self.art.focused != focused;
+        // Windows can hide a layered window externally. A matching view
+        // alone is not proof that the last pixels are still on screen.
+        let restore = self.anchor.is_some() && !self.top.visible();
         if !focus_changed
+            && !restore
             && self
                 .last
                 .as_ref()
@@ -1888,6 +1966,7 @@ impl Windows {
             )?;
         }
         let repaint = focus_changed
+            || restore
             || !prior.is_some_and(|old| {
                 old.detailed == v.detailed
                     && old.zoom == v.zoom
@@ -2009,6 +2088,9 @@ impl Drop for Layer {
     }
 }
 impl Layer {
+    fn visible(&self) -> bool {
+        !self.hwnd.0.is_null() && unsafe { IsWindowVisible(self.hwnd).as_bool() }
+    }
     fn hide(&self) {
         unsafe {
             if !self.hwnd.0.is_null() && IsWindowVisible(self.hwnd).as_bool() {
@@ -2063,15 +2145,19 @@ impl Layer {
                 }),
                 ULW_ALPHA,
             )?;
-            SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW | SWP_NOACTIVATE,
-            )?;
+            // UpdateLayeredWindow moves and replaces the pixels atomically.
+            // Re-showing it on every read also reorders it against the grip.
+            if !self.visible() {
+                SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                )?;
+            }
         }
         Ok(())
     }

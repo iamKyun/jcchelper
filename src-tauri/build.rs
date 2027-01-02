@@ -26,6 +26,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BUDDY_BUILD_CHANNEL");
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-changed=icons/icon.png");
+    println!("cargo:rerun-if-changed=assets/overlay");
     let base = env!("CARGO_PKG_VERSION");
     let channel = if cfg!(feature = "smoke") {
         "beta".into()

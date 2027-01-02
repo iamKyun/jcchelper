@@ -436,7 +436,7 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                 if !may_probe {
                     r.cancel_supplement();
                 }
-                let (frame, frost, area) = c.read(|pixels| {
+                let board = c.board(|pixels| {
                     let area = Viewport::detect(&pixels);
                     let pixels = area.pixels(&pixels);
                     let changed = pace.area != area;
@@ -474,6 +474,31 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                 if epoch != state.epoch.load(Ordering::SeqCst) {
                     return Ok(None);
                 }
+                let (frame, frost, area) = match board {
+                    Read::Frame(data) => data,
+                    Read::Resized => anyhow::bail!("窗口分辨率已改变，正在重新适配"),
+                    Read::Idle
+                        if live
+                            && !picking
+                            && !pace.away
+                            && pace.game == Some(game)
+                            && c.foreground_at(pace.area)
+                            && state.hud.reading_gap(focus, game, pace.area) =>
+                    {
+                        // An empty pool does not prove a pause, a new board, or
+                        // a purchase. Cancel all marks and require a full read.
+                        if !pace.dirty {
+                            post(app, "shopDirty", "");
+                        }
+                        pace.missed_board();
+                        r.cancel_supplement();
+                        r.reset_fast_cache();
+                        r.archive.reset();
+                        delay = 260;
+                        return Ok(None);
+                    }
+                    Read::Idle => anyhow::bail!("暂时没有画面，请检查全屏模式或窗口状态"),
+                };
                 if live && (!c.foreground_at(area) || focus != state.hud.focus_epoch()) {
                     suspended = true;
                     return Ok(None);
@@ -541,7 +566,7 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                             }
                         } else if *strip != frame.strip {
                             if pace.overtaken(at) {
-                                state.hud.reset();
+                                state.hud.reading_gap(focus, game, pace.area);
                                 r.discard_transactions();
                             } else {
                                 state.hud.await_board(frame);
@@ -631,6 +656,10 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                 if frame.lineup_page.is_some() {
                     delay = delay.min(850);
                 }
+            } else if frame.finished {
+                // In the result animation the buttons often precede the rank.
+                // Recheck the narrow title crop briefly, then resume idle pace.
+                delay = pace.result_delay(&frame, interval);
             } else if frame.combat {
                 delay = interval.max(3200);
             } else if fast && pace.ready {
@@ -686,6 +715,11 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                     return Ok(None);
                 };
                 serial = seq;
+            } else if live && !picking && frame.board_gap {
+                if state.hud.reading_gap(focus, game, pace.area) {
+                    // Retry once sooner while a confirmed board is missing.
+                    delay = delay.min(450);
+                }
             } else {
                 state.hud.reset();
             }
@@ -823,6 +857,7 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
 struct Schedule {
     level: Option<LevelRead>,
     ready: bool,
+    result_retry: Option<(u64, usize)>,
     probed: Option<Instant>,
     away: bool,
     focus_epoch: u64,
@@ -931,6 +966,36 @@ impl Schedule {
     }
 
     // A missing name after rescaling is not evidence of a shop refresh.
+    fn result_delay(&mut self, frame: &Frame, interval: u64) -> u64 {
+        let Some(id) = frame
+            .settlement_id
+            .filter(|_| frame.finished && !frame.replay && frame.place.is_none())
+        else {
+            self.result_retry = None;
+            return interval;
+        };
+        let attempt = self
+            .result_retry
+            .filter(|(key, _)| *key == id)
+            .map_or(0, |(_, n)| n);
+        let Some(&next) = [240, 420, 680, 950].get(attempt) else {
+            return interval;
+        };
+        self.result_retry = Some((id, attempt + 1));
+        next.min(interval)
+    }
+
+    fn missed_board(&mut self) {
+        *self = Self {
+            game: self.game,
+            area: self.area,
+            size: self.size,
+            focus_epoch: self.focus_epoch,
+            dirty: true,
+            ..Default::default()
+        };
+    }
+
     // Preserve the process identity and foreground state for the next frame.
     fn reset_layout(&mut self) {
         *self = Self {
@@ -1141,6 +1206,54 @@ mod tests {
         pace.verify_shop(&mut frame, now);
         assert!(frame.verified_shop.is_empty());
     }
+    #[test]
+    fn late_rank_retries_are_short_bounded_and_exclude_previews() {
+        let mut pace = Schedule::default();
+        let mut frame = Frame {
+            finished: true,
+            settlement_id: Some(1),
+            ..Default::default()
+        };
+        for delay in [240, 420, 680, 950, 3000, 3000] {
+            assert_eq!(pace.result_delay(&frame, 3000), delay);
+        }
+        frame.settlement_id = Some(2);
+        assert_eq!(pace.result_delay(&frame, 3000), 240);
+        frame.place = Some(1);
+        assert_eq!(pace.result_delay(&frame, 3000), 3000);
+        frame.place = None;
+        frame.replay = true;
+        assert_eq!(pace.result_delay(&frame, 3000), 3000);
+        frame.replay = false;
+        frame.settlement_id = None;
+        assert_eq!(pace.result_delay(&frame, 3000), 3000);
+    }
+
+    #[test]
+    fn idle_capture_preserves_only_the_surface_and_requires_a_full_read() {
+        let now = Instant::now();
+        let size = (1920, 1080);
+        let mut pace = Schedule {
+            game: Some((19, 3)),
+            area: size.into(),
+            size,
+            ready: true,
+            focus_epoch: 7,
+            full: Some(now + Duration::from_secs(2)),
+            probed: Some(now),
+            burst: Some(now + Duration::from_secs(1)),
+            ..Default::default()
+        };
+        pace.strip.ids[1] = Some("4558".into());
+        pace.missed_board();
+        assert_eq!(pace.game, Some((19, 3)));
+        assert_eq!(pace.focus_epoch, 7);
+        assert!(pace.area == size.into() && pace.size == size);
+        assert!(pace.dirty && !pace.ready && pace.needs_board(now));
+        assert!(pace.probed.is_none() && pace.burst.is_none() && pace.level.is_none());
+        assert!(pace.strip == Strip::default());
+    }
+
     #[test]
     fn pc_level_survives_only_a_short_same_round_gap() {
         let start = Instant::now();

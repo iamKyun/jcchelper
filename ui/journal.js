@@ -10,9 +10,16 @@ const Journal=(()=>{
     }
   }
   let saved=read(key,[]),session=null,changes=[],focus=null,turn='',dirty=true,personal=new Map();
+  // A result banner can precede the rank by several reads. This reference
+  // lives only until the same native result ends, never across page loads.
+  const placeWindow=12000;
+  let pendingPlace=null;
+  const validPlace=p=>Number.isInteger(p)&&p>=1&&p<=8;
+  function stopSettlement(){pendingPlace=null;}
   if(!Array.isArray(saved))saved=[];
   saved=saved.filter(g=>Array.isArray(g?.turns)&&g.turns.length);
   function library(db){
+    if(pendingPlace&&(pendingPlace.game.set!==db.set||pendingPlace.game.version!==db.version))stopSettlement();
     const snap={set:db.set,version:db.version,rows:db.comps.map(c=>[c.name,Math.round(c.top4Rate*10)/10])};
     const old=read(patchKey,null);
     if(old&&old.version===snap.version&&old.set===snap.set)changes=old.changes||[];
@@ -37,7 +44,7 @@ const Journal=(()=>{
       const row=game.turns.at(-1);
       if(game.set!==set||!row?.locked||row.id==='imported')continue;
       const v=personal.get(row.id)||{name:row.team,games:0,places:[],often:{}};
-      v.games++;if(game.place)v.places.push(game.place);
+      v.games++;if(validPlace(game.place))v.places.push(game.place);
       for(const tip of new Set(game.turns.flatMap(t=>t.tips)))v.often[tip]=(v.often[tip]||0)+1;
       personal.set(row.id,v);
     }
@@ -60,7 +67,7 @@ const Journal=(()=>{
       if(!c||(!last.roster&&game.version!==db.version)||last.roster&&last.roster!==Mains.stamp(c))continue;
       const v=groups.get(id)||{id,name:c.name,games:0,places:[],often:{}};
       v.games++;
-      if(Number.isInteger(game.place)&&game.place>=1&&game.place<=8)v.places.push(game.place);
+      if(validPlace(game.place))v.places.push(game.place);
       for(const tip of new Set(game.turns.filter(t=>(t.localId||t.id)===id).flatMap(t=>t.tips)))v.often[tip]=(v.often[tip]||0)+1;
       groups.set(id,v);
     }
@@ -79,7 +86,10 @@ const Journal=(()=>{
   function observe(plan){
     const {b,r,play,route}=plan;
     if(!$('#recordGames').checked||!b.round||!/^([1-9])-[1-7]$/.test(b.round)||b.combat||b.draft||b.rolling)return;
-    if(!session)session={date:Date.now(),version:db.version,set:db.set,turns:[]};
+    if(!session){
+      stopSettlement();
+      session={date:Date.now(),version:db.version,set:db.set,turns:[]};
+    }
     const arr=session.turns,last=arr.at(-1),same=last?.round===b.round;
     const before=same?arr.at(-2):last;
     if(before&&!Number.isFinite(E.age(b.round,before.round)))return;
@@ -106,18 +116,63 @@ const Journal=(()=>{
     }
     arr.push(row);if(arr.length>64)arr.shift();dirty=true;
   }
-  function finish(place){
+  function persist(){
+    write(key,saved);refresh(db.set);dirty=true;
+  }
+  function finish(place,settlementId){
     if(!session||!$('#recordGames').checked){discard();return;}
     const opportunity=decision.snapshot();
     if(opportunity&&session.turns.some(t=>t.round===opportunity.round))session.decision=opportunity;
-    const valid=Number.isInteger(place)&&place>=1&&place<=8;
-    if(valid||session.turns.length>=2){
-      saved=[{...session,place:valid?place:null},...saved].slice(0,40);
-      write(key,saved);refresh(session.set);
+    const valid=validPlace(place),game={...session,place:valid?place:null};
+    const keep=valid||game.turns.length>=2;
+    if(keep){
+      saved=[game,...saved].slice(0,40);
+      if(focus===session)focus=game;
+      persist();
     }
     discard();
+    if(place==null&&Number.isSafeInteger(settlementId)&&settlementId>0&&
+       game.set===db.set&&game.version===db.version&&game.turns.length){
+      // Even a one-turn session would qualify if a rank were visible now.
+      // Keep it in memory until that happens. Never borrow a previous entry.
+      pendingPlace={game,keep,settlementId,at:Date.now()};
+    }
   }
-  function discard(){decision.clear();session=null;dirty=true;}
+  function replace(game,next){
+    const index=saved.indexOf(game);
+    if(index<0)return false;
+    saved[index]=next;
+    if(focus===game)focus=next;
+    if(pendingPlace?.game===game)stopSettlement();
+    persist();paint();
+    return true;
+  }
+  function latePlace(place,settlementId){
+    const item=pendingPlace;
+    if(!item)return false;
+    const {game,keep,at}=item,elapsed=Date.now()-at;
+    if(session||!$('#recordGames').checked||game.set!==db.set||game.version!==db.version||
+       settlementId!==item.settlementId||elapsed<0||elapsed>placeWindow||
+       game.place!=null||game.placeSource==='manual'){
+      stopSettlement();return false;
+    }
+    if(elapsed===0||!validPlace(place))return false;
+    stopSettlement();
+    const next={...game,place};
+    if(keep)return replace(game,next);
+    saved=[next,...saved].slice(0,40);
+    persist();paint();
+    return true;
+  }
+  function selected(){
+    if(focus&&saved.includes(focus))return focus;
+    return session?null:saved[0]||null;
+  }
+  function setPlace(game,place){
+    if(!game||game!==selected()||place!==null&&!validPlace(place))return false;
+    return replace(game,{...game,place,placeSource:'manual'});
+  }
+  function discard(){stopSettlement();decision.clear();session=null;dirty=true;}
   function clear(){
     Notebook.invalidate();
     discard();saved=[];personal.clear();write(key,[]);focus=null;turn='';dirty=true;
@@ -127,9 +182,9 @@ const Journal=(()=>{
     if(tab!=='review'||(!force&&!dirty))return;
     dirty=false;
     const pane=$('#review'),all=session?[session,...saved]:saved;
-    // A new round or match prepends an entry. Track the selected record by
-    // start time and round, so it doesn't move while the reader is browsing.
-    const picked=all.find(g=>g.date===focus);
+    // Two records may have the same timestamp. Follow the exact object and
+    // its selected round through a new session, a late rank or an edit.
+    const picked=all.includes(focus)?focus:null;
     if(!picked){focus=null;turn='';}
     const game=picked||all[0],rounds=game?.turns.slice().reverse()||[],point=rounds.find(r=>r.round===turn)||rounds[0];
     const stats=[...personal.values()].sort((a,b)=>b.games-a.games).slice(0,5);
@@ -140,7 +195,7 @@ const Journal=(()=>{
     if(!game){
       pane.innerHTML=header+versions+'<div class="blank reviewEmpty">'+icon('chart')+'<h2>暂无对局</h2>'+($('#recordGames').checked?'实时读盘后自动记录每轮局势':'已关闭本机复盘')+'</div>';return;
     }
-    const recent=all.map((g,i)=>'<option value="'+i+'" '+(g===game?'selected':'')+'>'+esc((g===session?'进行中 · ':new Date(g.date).toLocaleString('zh-CN')+' · ')+g.turns.at(-1).team+' · '+(g.place?'第 '+g.place+' 名':'名次未知'))+'</option>').join('');
+    const recent=all.map((g,i)=>'<option value="'+i+'" '+(g===game?'selected':'')+'>'+esc((g===session?'进行中 · ':new Date(g.date).toLocaleString('zh-CN')+' · ')+g.turns.at(-1).team+' · '+(validPlace(g.place)?'第 '+g.place+' 名':'名次未知'))+'</option>').join('');
     const notes=E.unique(rounds.flatMap(r=>r.tips)).filter(tip=>!point.tips.includes(tip)).slice(0,4);
     const economy=r=>esc(r.level??'–')+' 级 · '+esc(r.gold??'–')+' 金 · '+esc(r.hp??'–')+' 血';
     const list=rounds.map((r,n)=>'<div class="reviewRow '+(r===point?'current':'')+'"><b>'+esc(r.round)+'</b><span>'+esc(r.team)+'</span><small>'+economy(r)+'</small>'+
@@ -149,8 +204,9 @@ const Journal=(()=>{
     const index=rounds.indexOf(point);
     const step=(n,dir,caption)=>Actions.button('class="outline" data-do="reviewTurn" data-step="'+dir+'" data-id="'+n+'"'+
       (rounds[n]?'':' disabled'),'arrow',caption+(rounds[n]?' · '+rounds[n].round+' 回合':''),null,caption);
-    const place=game===session?'<span>进行中</span>':game.place?'<span'+(game.place<=4?' class="placed"':'')+'>'+
+    const place=game===session?'<span>进行中</span>':validPlace(game.place)?'<span'+(game.place<=4?' class="placed"':'')+'>'+
       icon(game.place<=4?'medal':'flag')+'第 '+esc(game.place)+' 名</span>':'';
+    const edit=typeof ReviewRank==='undefined'?'':ReviewRank.button(game===session?null:game);
     const metrics=[['level',point.level,'级'],['coins',point.gold,'金'],['heart',point.hp,'血']].map(([glyph,value,unit])=>
       '<span>'+icon(glyph)+esc(value??'–')+' '+unit+'</span>').join(' ');
     const opportunity=game===session?decision.snapshot():game.decision;
@@ -160,7 +216,7 @@ const Journal=(()=>{
       (jump===index?'':action('reviewTurn','route','查看关键回合',String(jump),'text',null,'回看这轮'))+
       '</div><p>'+esc(card.offer)+'</p><small>'+esc(card.display)+'</small><p>'+esc(card.result)+'</p></aside>';
     const detail='<section class="reviewFocus" aria-labelledby="reviewTurnTitle">'+
-      '<div class="reviewTurnHead"><div><small>S'+esc(game.set)+' · '+esc(game.version)+' '+place+'</small>'+
+      '<div class="reviewTurnHead"><div><small>S'+esc(game.set)+' · '+esc(game.version)+' '+place+edit+'</small>'+
       '<h2 id="reviewTurnTitle"><span>'+esc(point.round)+'</span> '+esc(point.team)+'</h2></div>'+
       (rounds.length>1?'<div class="reviewSteps">'+step(index+1,'prev','上一条')+step(index-1,'next','下一条')+'</div>':'')+'</div>'+
       '<p class="reviewEconomy">'+metrics+'</p>'+
@@ -176,7 +232,7 @@ const Journal=(()=>{
       '<div class="reviewLayout"><section class="reviewTurns"><h3>回合记录 <small>'+rounds.length+' 回合</small></h3>'+list+'</section>'+
       '<div class="reviewDetail">'+highlight+detail+(notes.length?'<p class="reviewNotes"><b>其他回合</b>'+esc(notes.join(' · '))+'</p>':'')+'</div></div>';
     $('.reviewRow.current button').setAttribute('aria-current','true');
-    $('#reviewSelect').onchange=e=>{focus=all[+e.target.value].date;turn='';paint(true);$('#reviewSelect').focus({preventScroll:true});};
+    $('#reviewSelect').onchange=e=>{focus=all[+e.target.value];turn='';paint(true);$('#reviewSelect').focus({preventScroll:true});};
     pane.scrollTop=at;
     if(statsLeft&&stats.length)$('.recordStats').scrollLeft=statsLeft;
     if(active){
@@ -187,10 +243,10 @@ const Journal=(()=>{
     }
   }
   function select(n,step){
-    const game=[session,...saved].find(g=>g&&g.date===focus)||session||saved[0];
+    const game=selected()||session;
     const row=game?.turns.at(-1-n);
     if(!row)return;
-    focus=game.date;turn=row.round;paint(true);
+    focus=game;turn=row.round;paint(true);
     const current=$('.reviewRow.current button'),next=step&&$('.reviewSteps [data-step="'+step+'"]:enabled');
     (next||step&&$('.reviewSteps button:enabled')||current).focus({preventScroll:true});
     // Stacked layouts put the details above the list. On wide windows the
@@ -200,5 +256,6 @@ const Journal=(()=>{
     else if(step)current.scrollIntoView({block:'nearest'});
     Motion.enter(panel,0,step==='prev'?-6:6);
   }
-  return {track,shown,token:decision.token,interrupt:decision.interrupt,observe,finish,discard,library,paint,preference,memories,clear,select,active:()=>!!session};
+  return {track,shown,token:decision.token,interrupt:decision.interrupt,observe,finish,latePlace,stopSettlement,
+    selected,setPlace,discard,library,paint,preference,memories,clear,select,active:()=>!!session};
 })();

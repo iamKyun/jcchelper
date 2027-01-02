@@ -1,5 +1,6 @@
 //! Only the mascot is interactive. Its hit area is owned by the caption,
 //! has no artwork or taskbar entry and can never activate the game or app.
+use super::release_drag::Release;
 use super::*;
 use windows::Win32::{
     Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM},
@@ -22,6 +23,12 @@ struct Press {
     missing_up: Option<Instant>,
 }
 
+impl Press {
+    fn crossed(&self, pt: POINT) -> bool {
+        pt.x.abs_diff(self.start.x).max(pt.y.abs_diff(self.start.y)) >= self.threshold as u32
+    }
+}
+
 // SetWindowRgn takes ownership on success. Keep a separate copy of that
 // polygon for queued clicks so hit testing never reads back a changing HWND.
 struct HitRegion(HRGN);
@@ -39,6 +46,10 @@ pub(super) struct Button {
     bounds: Option<(i32, i32, i32, i32)>,
     region: Option<HitRegion>,
     press: Option<Press>,
+    // Exists only for a native press on our handle, never on hover or hotkeys.
+    release: Option<Release>,
+    held_until: Option<Instant>,
+    async_seen: bool,
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -63,6 +74,29 @@ impl Button {
     }
     pub fn cancel(&mut self) {
         self.press = None;
+        self.release = None;
+        self.held_until = None;
+        self.async_seen = false;
+    }
+
+    // Only the real message loop arms this listener. Previews and regression
+    // tests operate entirely on their own messages without reading input.
+    pub fn begin_follow(&mut self) {
+        if self.pressed() {
+            self.release = Release::listen(self.hwnd);
+            self.held_until = Some(Instant::now() + Duration::from_secs(30));
+        }
+    }
+
+    fn finish_at(&mut self, pt: POINT) -> Option<Action> {
+        let p = self.press.as_ref()?;
+        // A fast flick may begin and end between two paints. Its final motion
+        // is the release position, even when no intermediate move was queued.
+        if !p.moved && !p.crossed(pt) && !self.hit(pt) {
+            self.cancel();
+            return None;
+        }
+        self.motion(pt, true)
     }
     fn check_cancelled(&mut self) {
         if !self.hwnd.0.is_null() && unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } != 0 {
@@ -100,6 +134,7 @@ impl Button {
         }
         match msg.message {
             WM_LBUTTONDOWN if self.hit(msg.pt) => {
+                self.cancel();
                 self.press = Some(Press {
                     start: msg.pt,
                     last_down: msg.pt,
@@ -115,12 +150,18 @@ impl Button {
             WM_MOUSEMOVE if msg.wParam.0 & 1 != 0 => {
                 return self.track(msg.pt, true, Instant::now());
             }
-            WM_LBUTTONUP => {
-                if !self.press.as_ref()?.moved && !self.hit(msg.pt) {
-                    self.cancel();
-                    return None;
+            WM_LBUTTONUP => return self.finish_at(msg.pt),
+            WM_INPUT if self.release.as_ref().is_some_and(|r| r.released(msg)) => {
+                return self.finish_at(msg.pt);
+            }
+            WM_MOUSEMOVE if self.pressed() => {
+                // A move with no button can be the first message back after
+                // releasing outside. Do not commit the later cursor position.
+                let last = self.press.as_ref()?.last_down;
+                if self.press.as_ref()?.moved {
+                    return self.motion(last, true);
                 }
-                return self.motion(msg.pt, true);
+                self.cancel();
             }
             WM_RBUTTONDOWN if !self.pressed() && self.hit(msg.pt) => return Some(Action::Reset),
             WM_CANCELMODE | WM_CAPTURECHANGED | WM_KILLFOCUS => self.cancel(),
@@ -133,9 +174,14 @@ impl Button {
     pub fn follow(&mut self, cursor: Option<POINT>) -> Option<Action> {
         self.check_cancelled();
         let press = self.press.as_ref()?;
-        let Some(pt) = cursor else {
+        let now = Instant::now();
+        if self.held_until.is_some_and(|end| now >= end) {
             self.cancel();
             return None;
+        }
+        let Some(pt) = cursor else {
+            // A failed cursor poll must not roll the preview back to its origin.
+            return self.track(press.last_down, false, now);
         };
         let down = unsafe {
             let primary = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
@@ -143,20 +189,23 @@ impl Button {
             } else {
                 VK_LBUTTON
             };
-            // A background window can receive the press while async polling
-            // reports zero. Respect the queued button state while still over
-            // our own control, including a stationary hold before dragging.
-            GetAsyncKeyState(primary.0 as i32) < 0
-                || (!press.moved
-                    && pt
-                        .x
-                        .abs_diff(press.start.x)
-                        .max(pt.y.abs_diff(press.start.y))
-                        < press.threshold as u32
-                    && GetKeyState(VK_LBUTTON.0 as i32) < 0
-                    && WindowFromPoint(pt) == self.hwnd)
+            let high = GetAsyncKeyState(primary.0 as i32) < 0;
+            let queued = GetKeyState(VK_LBUTTON.0 as i32) < 0;
+            let observed = self.release.is_some();
+            self.held(high, queued, observed, pt, now)
         };
-        self.track(pt, down, Instant::now())
+        self.track(pt, down, now)
+    }
+
+    fn held(&mut self, high: bool, queued: bool, observed: bool, pt: POINT, now: Instant) -> bool {
+        self.async_seen |= high;
+        // A non-activating window can receive WM_LBUTTONDOWN while every
+        // GetAsyncKeyState poll returns zero. Only trust its queued state past
+        // the handle when we can also hear a real release outside it.
+        high || (queued
+            && !self.async_seen
+            && (observed || self.hit(pt))
+            && self.held_until.is_some_and(|end| now < end))
     }
     fn track(&mut self, pt: POINT, down: bool, now: Instant) -> Option<Action> {
         let press = self.press.as_mut()?;
@@ -181,7 +230,7 @@ impl Button {
     fn motion(&mut self, pt: POINT, released: bool) -> Option<Action> {
         let press = self.press.as_mut()?;
         let (dx, dy) = (pt.x - press.start.x, pt.y - press.start.y);
-        press.moved |= dx.abs().max(dy.abs()) >= press.threshold;
+        press.moved |= press.crossed(pt);
         let action = if press.moved {
             Some(Action::Drag {
                 mascot: POINT {
@@ -216,7 +265,8 @@ impl Button {
         let x = center.x - width / 2;
         let y = center.y - height / 2;
         let bounds = Some((x, y, width, height));
-        if self.bounds == bounds {
+        let shown = !self.hwnd.0.is_null() && unsafe { IsWindowVisible(self.hwnd).as_bool() };
+        if self.bounds == bounds && shown {
             return Ok(());
         }
         unsafe {
@@ -295,7 +345,7 @@ impl Button {
                 y,
                 width,
                 height,
-                SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                SWP_NOACTIVATE | if shown { SWP_NOZORDER } else { SWP_SHOWWINDOW },
             )?;
         }
         self.bounds = bounds;
@@ -309,6 +359,7 @@ impl Button {
 
 impl Drop for Button {
     fn drop(&mut self) {
+        self.cancel();
         if !self.hwnd.0.is_null() {
             unsafe {
                 let _ = DestroyWindow(self.hwnd);
@@ -522,7 +573,82 @@ mod tests {
                 last_down: start,
                 missing_up: None,
             }),
+            held_until: None,
+            release: None,
+            async_seen: false,
         }
+    }
+
+    #[test]
+    fn a_fast_drag_survives_a_background_zero_and_releases_at_the_actual_point() {
+        let start = POINT { x: -97, y: 42 };
+        let now = Instant::now();
+        for first_step in [0, 5, 200] {
+            let mut handle = held(start);
+            handle.held_until = Some(now + Duration::from_secs(30));
+            for (dx, elapsed) in [(first_step, 8), (200, 55), (850, 150), (1850, 340)] {
+                let t = now + Duration::from_millis(elapsed);
+                let pt = POINT {
+                    x: start.x + dx,
+                    y: start.y + dx / 2,
+                };
+                let down = handle.held(false, true, true, pt, t);
+                let result = handle.track(pt, down, t);
+                if dx != 0 {
+                    let Some(Action::Drag {
+                        mascot,
+                        released: false,
+                    }) = result
+                    else {
+                        panic!("dropped at {dx}")
+                    };
+                    assert_eq!((mascot.x, mascot.y), (-100 + dx, 70 + dx / 2));
+                }
+            }
+            assert!(matches!(
+                handle.finish_at(POINT { x: 1903, y: 1022 }),
+                Some(Action::Drag {
+                    mascot: POINT { x: 1900, y: 1050 },
+                    released: true
+                })
+            ));
+            assert!(!handle.pressed() && handle.held_until.is_none());
+            assert!(handle.finish_at(start).is_none());
+        }
+    }
+
+    #[test]
+    fn release_between_paints_is_a_drag_not_a_toggle_and_never_sticks() {
+        let start = POINT { x: -97, y: 42 };
+        let far = POINT { x: 103, y: 42 };
+        let mut handle = held(start);
+        assert!(matches!(
+            handle.finish_at(far),
+            Some(Action::Drag {
+                mascot: POINT { x: 100, y: 70 },
+                released: true
+            })
+        ));
+        let mut handle = held(start);
+        let now = Instant::now();
+        handle.held_until = Some(now + Duration::from_secs(30));
+        assert!(!handle.held(false, true, false, far, now));
+        assert!(!handle.held(false, true, true, far, now + Duration::from_secs(31)));
+        assert!(handle.held(true, true, true, far, now));
+        assert!(!handle.held(false, true, true, far, now));
+        handle.track(far, true, now);
+        assert!(matches!(
+            handle.handle(&MSG {
+                message: WM_MOUSEMOVE,
+                pt: start,
+                ..Default::default()
+            }),
+            Some(Action::Drag {
+                mascot: POINT { x: 100, y: 70 },
+                released: true
+            })
+        ));
+        assert!(!handle.pressed());
     }
 
     #[test]

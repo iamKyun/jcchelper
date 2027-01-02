@@ -204,54 +204,33 @@ pub(super) fn paint_hint(
     c.poly(&diamond(x, y + 0.67 * f * d, 0.21 * f, 0.23 * f), tint, 255);
 }
 
-// Primary targets have two gold vanes. The blue cut stone stays plain and
-// narrower, so priority is recognizable independently of colour.
-fn pointer(c: &mut Canvas, x: f32, tip: f32, f: f32, m: &Mark) {
-    let u = f / 22. * if m.priority { 0.76 } else { 0.66 };
-    let p = |a: f32, b: f32| (x + a * u, tip + b * u);
-    if m.priority {
-        for d in [-1., 1.] {
-            let wing = [
-                p(d * 9., -19.),
-                p(d * 48., -26.),
-                p(d * 37., -16.),
-                p(d * 15., -13.),
-                p(d * 29., -13.),
-                p(d * 22., -7.),
-                p(d * 8., -7.),
-            ];
-            c.rim(&wing, 3. * u, INK, INK, 225);
-            c.shade(&wing, 0xffebae, 0xbc7c27, 255);
-            c.poly(
-                &[wing[0], wing[1], p(33. * d, -20.), p(11. * d, -16.)],
-                PEARL,
-                222,
-            );
-        }
-    }
-    // A selected target keeps the readable verb even without a portrait.
-    // The small pointer under the plate stays over its original shop slot.
-    let cy = tip - 0.59 * f;
-    let tint = m.color;
-    c.poly(&diamond(x, tip - 0.15 * f, 0.22 * f, 0.18 * f), INK, 248);
-    c.poly(&diamond(x, tip - 0.16 * f, 0.17 * f, 0.14 * f), tint, 255);
+// Keep the tip on the same slot at every scale. Both illustrations have
+// their own ink outline and ivory tip, independent of the scene behind them.
+fn pointer(c: &mut Canvas, x: f32, f: f32, m: &Mark) {
+    let (icon, height) = if m.priority {
+        (Glyph::ShopCrown, 1.65 * f)
+    } else {
+        (Glyph::Gem, 1.50 * f)
+    };
+    icon.draw(c, x, 1.73 * f - height / 2., height);
+    // Only the native budget and identity check can add the verb. Leave the
+    // wings and the tip visible so the highlighted slot never appears to jump.
     if m.selected {
-        let edge = plate(x, cy, 1.04 * f, 0.455 * f, 0.19 * f);
+        let cy = 0.79 * f;
+        let tint = m.color;
+        let edge = plate(x, cy, 1.05 * f, 0.53 * f, 0.19 * f);
         c.rim(&edge, 0.155 * f, INK, INK, 250);
         c.shade(&edge, 0x313336, INK, 255);
         c.rim(&edge, 0.075 * f, tint, tint, 255);
         Glyph::Buy.draw(c, x - 0.42 * f, cy, 0.97 * f);
         let buy = label("买", 0.75 * f, Face::Body, 1.1 * f);
         c.write(&buy, x + 0.45 * f - buy.width() * 0.5, cy, tint);
-    } else {
-        let badge = if m.priority { Glyph::Carry } else { Glyph::Gem };
-        badge.draw(c, x, cy, 1.09 * f);
     }
 }
 pub(super) fn paint_shop(c: &mut Canvas, w: i32, f: f32, list: &[Mark]) {
     for m in list {
         let x = (w * m.center as i32 / 1000 - w / 5) as f32;
-        pointer(c, x, f * 1.19, f, m);
+        pointer(c, x, f, m);
     }
 }
 
