@@ -95,6 +95,20 @@ assert.notEqual(book.key('运营参考','','甲','https://a','19.2d'),book.key('
   assert.match(shown,/data-guide-part="mid" aria-current="step"/);
   assert.equal(book.guideHTML({late:' '},escaped),'');
   assert.doesNotMatch(book.guideHTML({early:'<script>坏</script>'},escaped),/<script>|后期/);
+  const linked={early:'3-2 稳场',mid:'4-1/4-2 看同行',late:'4-2 补前排'};
+  assert.equal(book.guidePhase('3-2',linked),'early');
+  assert.equal(book.guidePhase('4-1',linked),'mid');
+  assert.equal(book.guidePhase('4-2',linked),'late');
+  assert.equal(book.guidePhase('4-1',{mid:'4-1 看装备'}),'late');
+  assert.equal(book.guidePhase('4-1',{...linked,mid:'14-1和4-10或1-4-1'}),'late');
+  assert.equal(book.guidePhase('4-1',{...linked,early:'4-1',mid:'过渡'}),'late');
+  assert.equal(book.mentionsRound('4-1 看同行','4-.*'),false);
+  const receipt={id:'71',round:'4-1',version:'19.2d',phase:'中期'};
+  const active={...c,strategyGuide:linked},live={...db,comps:[active]};
+  assert.equal(book.guideCredit(live,active,'4-1',receipt),'已读 DataTFT 中期攻略');
+  for(const change of [{id:'72'},{phase:'后期'},{round:'4-2'},{version:'19.2c'}])
+    assert.equal(book.guideCredit(live,active,'4-1',{...receipt,...change}),'');
+  assert.equal(book.guideCredit(live,active,'4-1',null),'');
   assert.deepEqual(['1-2','2-7','3-1','4-1','10-7','','2-0','03-2','7-8','11-1'].map(book.guidePhase),
     ['early','early','mid','late','late','','','','','']);
 }

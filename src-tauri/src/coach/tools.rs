@@ -973,8 +973,30 @@ impl Snapshot {
             "各单买一张试算":comparisons,"三选一":offers,"锁定":locked["name"],"目标弈子":goal,"偏好":clip(&b.goal,10),"本地建议":clip(&b.local,220),"换人装备与追牌参考":clip(&b.tactics,245)})
     }
     // Start from the same version-specific fit as the UI, then compare alternate objectives.
+    fn ranked(&self, goal: &str) -> Vec<&Candidate> {
+        let mut rows: Vec<_> = self
+            .b
+            .candidates
+            .iter()
+            .take(5)
+            .filter_map(|r| {
+                let c = self.by_id("comps", &r.id);
+                c["name"].as_str()?;
+                let bonus = match goal {
+                    "safe" => c["top4Rate"].as_f64().unwrap_or(0.) / 200.,
+                    "win" => c["topRate"].as_f64().unwrap_or(0.) / 150.,
+                    "uncontested" => -(r.rivals as f64) * 0.2,
+                    _ => 0.,
+                };
+                let score = r.score + bonus + if r.id == self.b.lock { 10. } else { 0. };
+                Some((score, r))
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        rows.into_iter().take(3).map(|(_, r)| r).collect()
+    }
     fn rank(&self, goal: &str) -> Value {
-        let mut rows:Vec<_>=self.b.candidates.iter().take(5).filter_map(|r|{
+        let rows = self.ranked(goal).into_iter().filter_map(|r|{
             let c=self.by_id("comps",&r.id);
             let name=c["name"].as_str()?;
             let units:Vec<_>=list(&c["heroes"]).iter().filter(|h|h["heroType"].as_u64().unwrap_or(0)==0).collect();
@@ -983,18 +1005,10 @@ impl Snapshot {
             let buys:Vec<_>=units.iter().filter(|h|self.b.shop.iter().any(|id|h["heroId"]==*id && self.affordable(id) && self.recruit(id)))
                 .map(|h|text(&h["heroName"])).collect();
             let pending=units.iter().filter(|h|self.pending(text(&h["heroId"]))).map(|h|text(&h["heroName"])).collect::<Vec<_>>();
-            let bonus=match goal {
-                "safe"=>c["top4Rate"].as_f64().unwrap_or(0.)/200.,
-                "win"=>c["topRate"].as_f64().unwrap_or(0.)/150.,
-                "uncontested"=>-(r.rivals as f64)*0.2,
-                _=>0.
-            };
-            let score=r.score+bonus+if r.id==self.b.lock {10.} else {0.};
-            Some((score,json!({"阵容":name,"主力":core,"解锁未确认":pending,"已持有数":matched,"可买":buys,"前四率":c["top4Rate"],
-                "登顶率":c["topRate"],"样本":c["sampleCount"],"记录同行":r.rivals,"还缺强化数":r.needs})))
+            Some(json!({"阵容":name,"主力":core,"解锁未确认":pending,"已持有数":matched,"可买":buys,"前四率":c["top4Rate"],
+                "登顶率":c["topRate"],"样本":c["sampleCount"],"记录同行":r.rivals,"还缺强化数":r.needs}))
         }).collect();
-        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-        Value::Array(rows.into_iter().take(3).map(|(_, v)| v).collect())
+        Value::Array(rows)
     }
     fn reserve(&self, gold: u16) -> u16 {
         self.funds()
@@ -2142,11 +2156,20 @@ impl Tools {
                     let facts = k.run(json!({})).await?;
                     let ranks = ranked.as_json().and_then(Value::as_array);
                     let first = ranks.and_then(|rows| rows.first());
+                    // Report the paragraph actually selected by the local
+                    // planner. No external prose goes into the progress event.
+                    let guide = plan.as_json().and_then(|selection| {
+                        let phase = selection.get(datatft::SOURCE)?.get("阶段")?.as_str()?;
+                        Some(json!({"id":s.target_comp()["compId"],"round":s.b.round,
+                            "version":s.b.version,"phase":phase}))
+                    });
                     step.notify(
                         "compared",
                         json!({
                             "count":ranks.map_or(0,Vec::len),
                             "name":first.map(|c|&c["阵容"]),
+                            "compId":s.ranked("").first().map(|c|&c.id),
+                            "guide":guide,
                             "matched":first.map(|c|&c["已持有数"]),
                             "contested":first.map(|c|&c["记录同行"]),
                             "reserve":budget.as_json().map(|b|&b["建议保留"]),

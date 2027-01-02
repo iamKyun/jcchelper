@@ -413,8 +413,8 @@ const Coach=(()=>{
   // commentary alone must never change the paid review key or the request.
   function currentGuide(b,r){
     if(r?.c.kind!=='guide'||r.required.length||r.c.heroes.some(h=>b.tasks[h.heroId]?.blocked))return '';
-    const phase=SeasonBook.guidePhase(b.round);
-    const notes=phase&&SeasonBook.guide(db,r.c),primary=notes?.[phase];
+    const notes=SeasonBook.guide(db,r.c),phase=SeasonBook.guidePhase(b.round,notes);
+    const primary=notes?.[phase];
     if(!primary)return '';
     const extra=notes[phase==='early'?'open':'core'];
     const include=extra&&extra!==primary&&[...primary,...extra].length<=320;

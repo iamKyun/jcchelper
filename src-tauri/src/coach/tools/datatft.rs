@@ -47,6 +47,16 @@ fn excerpt(value: &Value) -> Option<&str> {
     Some(raw)
 }
 
+// Authors sometimes put 4-1 in the middle chapter. Match an entire
+// round, never a price, a longer number or a piece of a hyphenated ID.
+fn mentions(paragraph: &str, round: &str) -> bool {
+    let boundary = |c: char| c.is_ascii_digit() || c == '-';
+    paragraph.match_indices(round).any(|(index, _)| {
+        !paragraph[..index].ends_with(boundary)
+            && !paragraph[index + round.len()..].starts_with(boundary)
+    })
+}
+
 impl Snapshot {
     pub(super) fn current_guide(&self) -> Option<Value> {
         let b = &self.b;
@@ -78,12 +88,26 @@ impl Snapshot {
             return None;
         }
         let notes = crate::data::strategy_guide(&self.db, c)?;
-        let (phase, key, label, extra) = match stage {
-            1 | 2 => ("前期", "early", "开局条件", "open"),
-            3 => ("中期", "mid", "核心思路", "core"),
-            _ => ("后期", "late", "核心思路", "core"),
+        let (key, phase, previous) = match stage {
+            1 | 2 => ("early", "前期", None),
+            3 => ("mid", "中期", Some(("early", "前期"))),
+            _ => ("late", "后期", Some(("mid", "中期"))),
         };
-        let primary = excerpt(&notes[key])?;
+        // Do not silently substitute another stage when this one is missing
+        // or unsafe. An explicit tie always belongs to the normal chapter.
+        let usual = excerpt(&notes[key])?;
+        let (phase, primary) = previous
+            .filter(|_| !mentions(usual, &b.round))
+            .and_then(|(prior, title)| {
+                let exact = excerpt(&notes[prior])?;
+                mentions(exact, &b.round).then_some((title, exact))
+            })
+            .unwrap_or((phase, usual));
+        let (label, extra) = if phase == "前期" {
+            ("开局条件", "open")
+        } else {
+            ("核心思路", "core")
+        };
         let mut result = json!({"版本":b.version,"阶段":phase,"参考":primary});
         // Never truncate a condition or borrow another phase to fill a gap.
         if let Some(other) = excerpt(&notes[extra]) {

@@ -582,7 +582,15 @@ const Timeline=(()=>{
     const rulesOpen=replace&&current.querySelector('.turnRules')?.open;
     const oldNote=replace&&current.dataset.note;
     if(replace)current.remove();
-    else archive();
+    else{
+      archive();
+      if(mode==='live'&&current&&b.round&&b.round===previous?.round){
+        // A second plan supersedes this one. Keep its details for review
+        // without repeating stale purchases or stop lines next to live tips.
+        const note=change(b,previous);
+        current.querySelector('.roundStamp span').textContent=note==='局势更新'?'此前的建议':note+'前的建议';
+      }
+    }
     groupKey=group;
     const round=b.round;
     const note=oldNote||((mode==='live'||replay)?change(b,previous):mode==='clipboard'?'剪贴板截图':'单帧识别');
@@ -799,13 +807,15 @@ const Timeline=(()=>{
     const d=event.details;
     if(event.stage==='compared'){
       const pinned=previous?.lock&&Lineup.find(previous.lock);
-      const comp=pinned||db.comps.find(c=>c.name===d.name);
+      const comp=pinned||Lineup.find(d.compId);
       const traits=Object.entries(previous.traits).filter(([name,n])=>n>0&&comp?.traits.some(t=>t.name===name)).sort((a,b)=>b[1]-a[1]).slice(0,2).map(([name,n])=>n+' '+name);
       const evidence=[...traits,d.matched?'已持有 '+d.matched+' 名':'',d.contested?d.contested+' 家同行':''].filter(Boolean);
       const caption=pinned?'已锁定 '+pinned.name:d.count&&d.name?d.name:'暂无合适的阵容';
-      const same=!pinned||pinned.name===d.name;
+      const same=comp&&comp.compId===d.compId&&comp.name===d.name;
+      const credit=same&&current.dataset.comp===d.compId?SeasonBook.guideCredit(db,comp,previous.round,d.guide):'';
+      if(credit)evidence.push(credit);
       const message=append('compare',caption,same?evidence.join(' · '):'',same&&d.facts?d.facts+' 条参考资料':'');
-      if(message&&comp&&d.count){
+      if(message&&same&&d.count){
         current.dataset.comp=comp.compId;
         const title=message.querySelector('strong');
         title.dataset.do='detail';title.dataset.id=comp.compId;title.tabIndex=0;

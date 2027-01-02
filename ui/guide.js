@@ -42,17 +42,27 @@ const Guide=(()=>{
       action('strategyNotes','refresh','仅补载这套阵容的 DataTFT 攻略',c.compId,'outline',null,'补载攻略')+
       '<small id="diagramStatus" class="smallnote" role="status"></small></div>';
   }
-  function guidePhase(c,b,waiting){
+  function guidePhase(c,b,waiting,notes){
     const team=Coach.current()?.r;
     return !waiting&&Coach.inGame()&&Coach.matchReady()&&!auto.roundHeld&&
-      team?.c.compId===c.compId&&team.required?.length===0?SeasonBook.guidePhase(b.round):'';
+      team?.c.compId===c.compId&&team.required?.length===0?SeasonBook.guidePhase(b.round,notes):'';
   }
   function liveNotes(commentary,phase){
     const text=phase&&commentary?.[phase];
     return text?SeasonBook.guideHTML({[phase]:text},esc,phase):'';
   }
-  function liveReference(notes){
-    return notes?'<details class="gameGroup guidePlay gameRoute" data-play="guide"><summary>本阶段攻略 <span class="origin">DataTFT</span></summary>'+notes+'</details>':'';
+  function guideOrigin(notes,phase,b){
+    return SeasonBook.mentionsRound(notes?.[phase],b.round)?'DataTFT · '+b.round:'DataTFT';
+  }
+  function guideGuard(b){
+    const {protect,name,checking}=b.funds||{};
+    if(checking)return '还在核对投资强化，先别照攻略花钱。';
+    if(protect>0)return (name||'投资保护')+' 生效，先留 '+protect+' 金，攻略里的花费按本局余额调整。';
+    return '';
+  }
+  function liveReference(notes,origin,guard){
+    return notes?'<details class="gameGroup guidePlay gameRoute" data-play="guide"><summary>本阶段攻略 <span class="origin">'+esc(origin)+'</span></summary>'+
+      (guard?'<p class="guideGuard">'+esc(guard)+'</p>':'')+notes+'</details>':'';
   }
   function guidesChanged(teams,diagram=false){
     if(!selected||tab==='review')return;
@@ -67,17 +77,18 @@ const Guide=(()=>{
     // Leave the board, population controls, open sections and the focused
     // button in place. A live guide only displays the current phase.
     const wrap=$('#guideScroll'),top=wrap.scrollTop,notes=SeasonBook.guide(db,team);
-    const phase=guidePhase(team,b,E.missingConditions(db,team,b).length>0);
+    const phase=guidePhase(team,b,E.missingConditions(db,team,b).length>0,notes);
     if(tab==='live'){
-      const copy=liveNotes(notes,phase),old=wrap.querySelector('[data-play="guide"]');
+      const copy=liveNotes(notes,phase),origin=guideOrigin(notes,phase,b),old=wrap.querySelector('[data-play="guide"]');
       if(!copy)old?.remove();
       else if(old){
         const body=old.querySelector('.guideNotes');
-        if(body?.querySelector('dd')?.textContent!==notes[phase].trim())body.outerHTML=copy;
+        old.querySelector('.origin').textContent=origin;
+        if(body.querySelector('[aria-current]')?.dataset.guidePart!==phase||body.querySelector('dd')?.textContent!==notes[phase].trim())body.outerHTML=copy;
       }else{
         const next=wrap.querySelector('[data-play="route"]');
-        if(next)next.insertAdjacentHTML('beforebegin',liveReference(copy));
-        else wrap.insertAdjacentHTML('beforeend',liveReference(copy));
+        if(next)next.insertAdjacentHTML('beforebegin',liveReference(copy,origin,guideGuard(b)));
+        else wrap.insertAdjacentHTML('beforeend',liveReference(copy,origin,guideGuard(b)));
       }
       if(Coach.current()?.r.c===team&&Coach.inGame())Match.paint(Coach.current());
     }else{
@@ -250,10 +261,12 @@ const Guide=(()=>{
     const commentary=SeasonBook.guide(db,c);
     const active=playing?Coach.current():null;
     const waiting=!!active?.awaitingHex||E.missingConditions(db,c,b).length>0;
-    const currentPhase=guidePhase(c,b,waiting);
+    const currentPhase=guidePhase(c,b,waiting,commentary);
+    const origin=playing&&currentPhase?guideOrigin(commentary,currentPhase,b):'';
+    const guard=playing&&currentPhase?guideGuard(b):'';
     const routeKey=active&&!waiting?JSON.stringify([active.play.adjustment,active.play.adapt?.seek,active.play.tempo.roll,active.route.target,active.route.focus,!!active.play.tempo.purchase]):'';
     const saved=Roster.source(c);
-    const key=JSON.stringify([artRev,playing,waiting,active?.awaitingHex?.title,currentPhase,c.compId,Mains.has(c),Mains.pinned(c),c.archive?.updated,saved?.archive.updated,b.lock,b.units,!!b.shop.length,b.traits,b.economy.level,Season.forComp(c,b),b.tours,
+    const key=JSON.stringify([artRev,playing,waiting,active?.awaitingHex?.title,currentPhase,origin,guard,c.compId,Mains.has(c),Mains.pinned(c),c.archive?.updated,saved?.archive.updated,b.lock,b.units,!!b.shop.length,b.traits,b.economy.level,Season.forComp(c,b),b.tours,
       c.archive?.favorite,c.archive?.pinned]);
     if(!fresh&&lastView===key&&lastData===db){
       if(playing){
@@ -315,7 +328,7 @@ const Guide=(()=>{
       wrap.innerHTML=(playing?'<section id="matchPanel" aria-label="本局决策"></section>':'')+
         '<div class="gameGroup guideSummary"><div class="lineup">'+chips+'</div></div>'+
         (tasks?'<div class="gameGroup guidePlay">'+tasks+'</div>':'')+
-        liveReference(reference)+
+        liveReference(reference,origin,guard)+
         (hasRoute?'<details class="gameGroup guidePlay gameRoute" data-play="route"><summary>运营与过渡</summary>'+
           (c.archive?'':'<div id="compRoute">'+planHint(c,b,playing)+'</div>')+
           (c.steps?.length?'<div id="stage"></div>':'')+'</details>':'');

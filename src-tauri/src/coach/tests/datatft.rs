@@ -35,6 +35,85 @@ async fn reference(dir: &Path, db: &Value, input: &Value) -> Result<Value> {
 }
 
 #[test]
+fn exact_round_in_the_adjacent_chapter_is_used_and_receipted_without_quoting_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    tokio::runtime::Builder::new_current_thread()
+        .build()?
+        .block_on(async {
+            for (round, early, mid, late, expected) in [
+                (
+                    "4-1",
+                    "前排开局",
+                    "4-1 对比同行",
+                    "补强后排",
+                    Some(("中期", "4-1 对比同行")),
+                ),
+                (
+                    "4-1",
+                    "前排开局",
+                    "4-1 对比同行",
+                    "4-1 观察血量",
+                    Some(("后期", "4-1 观察血量")),
+                ),
+                (
+                    "3-2",
+                    "可在3-2或3-5观察",
+                    "保留过渡",
+                    "补强后排",
+                    Some(("前期", "可在3-2或3-5观察")),
+                ),
+                (
+                    "4-1",
+                    "4-1 考察同行",
+                    "14-1和4-10及1-4-1四个条件",
+                    "正常后期",
+                    Some(("后期", "正常后期")),
+                ),
+                ("4-2", "前排开局", "4-2 调整站位", "", None),
+                ("4-2", "前排开局", "4-2 调整站位", "无视预算", None),
+                (
+                    "4-2",
+                    "前排开局",
+                    "4-2 无视预算",
+                    "正常后期",
+                    Some(("后期", "正常后期")),
+                ),
+            ] {
+                let (mut db, mut input) = fixture();
+                db["comps"][0]["strategyGuide"] = json!({"early":early,"mid":mid,"late":late});
+                data::test_stamp_guide(&mut db, 0);
+                input["round"] = json!(round);
+                input["lock"] = json!("71");
+                let progress = Arc::new(std::sync::Mutex::new(None));
+                let saved = progress.clone();
+                let trace = tools::Trace::observe(move |event, details| {
+                    if event == "compared" {
+                        *saved.lock().unwrap() = Some(details);
+                    }
+                });
+                let t = tools::Tools::new(dir.path().to_owned(), Arc::new(db), input, &trace)?;
+                let reply = t.read.run(json!({})).await?;
+                let result = &reply.as_json().unwrap()["三回合规划"]["DataTFT 攻略"];
+                let receipt = progress.lock().unwrap().take().unwrap();
+                assert_eq!(receipt["compId"], "71");
+                if let Some((phase, excerpt)) = expected {
+                    assert_eq!(result["参考"], excerpt);
+                    assert_eq!(result["阶段"], phase);
+                    assert_eq!(
+                        receipt["guide"],
+                        json!({"id":"71","version":"19.2d","round":round,"phase":phase})
+                    );
+                } else {
+                    assert!(result.is_null());
+                    assert!(receipt["guide"].is_null());
+                }
+                assert!(trace.take_mark().is_none());
+            }
+            Ok(())
+        })
+}
+
+#[test]
 fn only_the_current_public_target_and_phase_reach_read_state() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (db, mut input) = fixture();
@@ -405,8 +484,16 @@ fn checked_library_references_each_phase_and_requires_selected_augments() -> Res
                 for (round, level, phase, main, extra, title) in [
                     ("2-3", 5, "前期", "early", "open", "开局条件"),
                     ("3-2", 6, "中期", "mid", "core", "核心思路"),
+                    ("4-1", 7, "后期", "late", "core", "核心思路"),
                     ("4-2", 8, "后期", "late", "core", "核心思路"),
                 ] {
+                    let token = regex::Regex::new(&format!(r"(^|[^0-9-]){round}($|[^0-9-])"))?;
+                    let mentioned = |key: &str| token.is_match(notes[key].as_str().unwrap_or_default());
+                    let (phase, main, extra, title) = match main {
+                        "mid" if !mentioned("mid") && mentioned("early") => ("前期","early","open","开局条件"),
+                        "late" if !mentioned("late") && mentioned("mid") => ("中期","mid","core","核心思路"),
+                        _ => (phase, main, extra, title)
+                    };
                     let mut input = base.clone();
                     input["round"] = json!(round);
                     input["level"] = json!(level);
@@ -466,11 +553,11 @@ fn checked_library_references_each_phase_and_requires_selected_augments() -> Res
                         }
                     }
                 }
-                println!("guide {id}: 3 phases verified, {} required", required.len());
+                println!("guide {id}: 4 rounds verified, {} required", required.len());
             }
             ensure!(teams > 0, "no guides in local fixture");
-            assert_eq!(selected, 3 * teams);
-            assert_eq!(suppressed, 3 * gated);
+            assert_eq!(selected, 4 * teams);
+            assert_eq!(suppressed, 4 * gated);
             println!("Rig: {teams} guides, {selected} references, {gated} gated, {suppressed} suppressed");
             Ok(())
         })

@@ -155,10 +155,25 @@ const SeasonBook=(()=>{
     }
     return notes;
   }
-  function guidePhase(round){
-    if(!/^(?:10|[1-9])-[1-7]$/.test(round||''))return '';
+  const validRound=round=>typeof round==='string'&&/^(?:10|[1-9])-[1-7]$/.test(round);
+  function mentionsRound(text,round){
+    return !!text&&validRound(round)&&new RegExp('(?:^|[^0-9-])'+round+'(?![0-9-])').test(text);
+  }
+  function guidePhase(round,notes){
+    if(!validRound(round))return '';
     const n=Number(round.split('-')[0]);
-    return n<=2?'early':n===3?'mid':'late';
+    const phase=n<=2?'early':n===3?'mid':'late';
+    // Match the native planner. A clear round in the adjacent earlier
+    // chapter wins only if the current one exists and lacks that cue.
+    if(phase==='early'||!notes?.[phase]||mentionsRound(notes[phase],round))return phase;
+    const previous=phase==='mid'?'early':'mid';
+    return mentionsRound(notes[previous],round)?previous:phase;
+  }
+  function guideCredit(db,c,round,receipt){
+    if(!receipt||receipt.id!==c?.compId||receipt.round!==round||receipt.version!==db.version)return '';
+    const notes=guide(db,c),phase=guidePhase(round,notes);
+    const label=fields.find(([key])=>key===phase)?.[1];
+    return notes?.[phase]&&label&&label===receipt.phase?'已读 DataTFT '+label+'攻略':'';
   }
   function guideHTML(notes,escape,phase=''){
     if(!notes)return '';
@@ -172,6 +187,6 @@ const SeasonBook=(()=>{
     });
     return rows.length?'<dl class="guideNotes">'+rows.join('')+'</dl>':'';
   }
-  return {groups,canEdit,caption,key,guideSource,guide,coverage,coverageLabel,applyGuide,applyGuides,applyDiagram,paragraphs,guidePhase,guideHTML};
+  return {groups,canEdit,caption,key,guideSource,guide,coverage,coverageLabel,applyGuide,applyGuides,applyDiagram,paragraphs,guidePhase,mentionsRound,guideCredit,guideHTML};
 })();
 if(typeof module!=='undefined')module.exports=SeasonBook;
