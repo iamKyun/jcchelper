@@ -42,10 +42,51 @@ const Guide=(()=>{
       action('strategyNotes','refresh','仅补载这套阵容的 DataTFT 攻略',c.compId,'outline',null,'补载攻略')+
       '<small id="diagramStatus" class="smallnote" role="status"></small></div>';
   }
-  function diagramReady(team){
-    if(selected!==team.compId||tab!=='library'||current()!==team)return;
-    lastData=null;
-    paint(team,boardNow());
+  function guidePhase(c,b,waiting){
+    const team=Coach.current()?.r;
+    return !waiting&&Coach.inGame()&&Coach.matchReady()&&!auto.roundHeld&&
+      team?.c.compId===c.compId&&team.required?.length===0?SeasonBook.guidePhase(b.round):'';
+  }
+  function liveNotes(commentary,phase){
+    const text=phase&&commentary?.[phase];
+    return text?SeasonBook.guideHTML({[phase]:text},esc,phase):'';
+  }
+  function liveReference(notes){
+    return notes?'<details class="gameGroup guidePlay gameRoute" data-play="guide"><summary>本阶段攻略 <span class="origin">DataTFT</span></summary>'+notes+'</details>':'';
+  }
+  function guidesChanged(teams,diagram=false){
+    if(!selected||tab==='review')return;
+    const team=current();
+    if(!team||!teams.includes(team))return;
+    const b=boardNow();
+    if(diagram){
+      lastData=null;
+      paint(team,b);
+      return;
+    }
+    // Leave the board, population controls, open sections and the focused
+    // button in place. A live guide only displays the current phase.
+    const wrap=$('#guideScroll'),top=wrap.scrollTop,notes=SeasonBook.guide(db,team);
+    const phase=guidePhase(team,b,E.missingConditions(db,team,b).length>0);
+    if(tab==='live'){
+      const copy=liveNotes(notes,phase),old=wrap.querySelector('[data-play="guide"]');
+      if(!copy)old?.remove();
+      else if(old){
+        const body=old.querySelector('.guideNotes');
+        if(body?.querySelector('dd')?.textContent!==notes[phase].trim())body.outerHTML=copy;
+      }else{
+        const next=wrap.querySelector('[data-play="route"]');
+        if(next)next.insertAdjacentHTML('beforebegin',liveReference(copy));
+        else wrap.insertAdjacentHTML('beforeend',liveReference(copy));
+      }
+      if(Coach.current()?.r.c===team&&Coach.inGame())Match.paint(Coach.current());
+    }else{
+      const part=wrap.querySelector('[data-guide-notes]');
+      if(!part)return;
+      part.innerHTML=guideCommentary(team,SeasonBook.guideHTML(notes,esc,phase));
+      LibrarySync.diagram();
+    }
+    wrap.scrollTop=top;
   }
   function planHint(c,b,playing,opening=E.openingPlan(db,c,heroes)){
     const active=playing?Coach.current():null;
@@ -207,14 +248,12 @@ const Guide=(()=>{
     const playing=tab==='live'&&Coach.inGame()&&Coach.current()?.r.c.compId===c.compId;
     const nextShop=b.shop.join(',');
     const commentary=SeasonBook.guide(db,c);
-    const team=Coach.current()?.r;
     const active=playing?Coach.current():null;
     const waiting=!!active?.awaitingHex||E.missingConditions(db,c,b).length>0;
-    const currentPhase=commentary&&!waiting&&Coach.inGame()&&Coach.matchReady()&&!auto.roundHeld&&
-      team?.c.compId===c.compId&&team.required?.length===0?SeasonBook.guidePhase(b.round):'';
+    const currentPhase=guidePhase(c,b,waiting);
     const routeKey=active&&!waiting?JSON.stringify([active.play.adjustment,active.play.adapt?.seek,active.play.tempo.roll,active.route.target,active.route.focus,!!active.play.tempo.purchase]):'';
     const saved=Roster.source(c);
-    const key=JSON.stringify([artRev,playing,waiting,active?.awaitingHex?.title,currentPhase,commentary,c.compId,Mains.has(c),Mains.pinned(c),c.archive?.updated,saved?.archive.updated,b.lock,b.units,!!b.shop.length,b.traits,b.economy.level,Season.forComp(c,b),b.tours,
+    const key=JSON.stringify([artRev,playing,waiting,active?.awaitingHex?.title,currentPhase,c.compId,Mains.has(c),Mains.pinned(c),c.archive?.updated,saved?.archive.updated,b.lock,b.units,!!b.shop.length,b.traits,b.economy.level,Season.forComp(c,b),b.tours,
       c.archive?.favorite,c.archive?.pinned]);
     if(!fresh&&lastView===key&&lastData===db){
       if(playing){
@@ -271,13 +310,12 @@ const Guide=(()=>{
         (mine&&locked?'':lockAction)+'</div>';
       const chips=units.map(h=>face(h,b.units.includes(h.heroId),!waiting&&b.shop.includes(h.heroId),h.isCarry)).join('');
       const tasks=waiting?'':missions(c,b,active);
-      const phaseText=currentPhase&&commentary[currentPhase];
-      const reference=phaseText?SeasonBook.guideHTML({[currentPhase]:phaseText},esc,currentPhase):'';
+      const reference=liveNotes(commentary,currentPhase);
       const hasRoute=!waiting&&(playing||b.lock||b.units.length)&&!c.imported&&(!c.archive||c.steps?.length);
       wrap.innerHTML=(playing?'<section id="matchPanel" aria-label="本局决策"></section>':'')+
         '<div class="gameGroup guideSummary"><div class="lineup">'+chips+'</div></div>'+
         (tasks?'<div class="gameGroup guidePlay">'+tasks+'</div>':'')+
-        (reference?'<details class="gameGroup guidePlay gameRoute" data-play="guide"><summary>本阶段攻略 <span class="origin">DataTFT</span></summary>'+reference+'</details>':'')+
+        liveReference(reference)+
         (hasRoute?'<details class="gameGroup guidePlay gameRoute" data-play="route"><summary>运营与过渡</summary>'+
           (c.archive?'':'<div id="compRoute">'+planHint(c,b,playing)+'</div>')+
           (c.steps?.length?'<div id="stage"></div>':'')+'</details>':'');
@@ -297,7 +335,7 @@ const Guide=(()=>{
         traitsHTML(c,b,true)+(c.conditions.length?'<div class="guideFlag">需强化　'+esc(requirements(c))+'</div>':'')+
         (chase.length?'<div class="guideFlag">追三星　'+esc(names(chase))+'</div>':'')+'</div>'+
         '<div class="guideColumns"><div class="guidePlay">'+Roster.notes(c,section)+
-        guideCommentary(c,notes)+(waiting?'':missions(c,b,active))+(waiting||c.archive&&(!c.archive.carry||Season.blueprint95(db,c))?'':section('运营思路','本地推算',true)+'<div id="compRoute">'+planHint(c,b,playing,opening)+'</div>')+
+        (c.kind==='guide'?'<div data-guide-notes>'+guideCommentary(c,notes)+'</div>':'')+(waiting?'':missions(c,b,active))+(waiting||c.archive&&(!c.archive.carry||Season.blueprint95(db,c))?'':section('运营思路','本地推算',true)+'<div id="compRoute">'+planHint(c,b,playing,opening)+'</div>')+
         (c.imported?'':c.steps?.length?section('过渡与变阵','对局样本')+'<div id="stage"></div>':
           opening?section(opening.ids.length+' 人口过渡','DataTFT 攻略示意')+grid(c.opening):'')+'</div>'+
         '<div class="guideBuild">'+(c.archive?Roster.positions(c,section,grid,equipment):c.imported?'':section('成型站位','DataTFT')+guideBoard(c)+equipment(c,units))+
@@ -498,5 +536,5 @@ const Guide=(()=>{
     pickerReturn=null;
     return true;
   }
-  return {open,diagramReady,back,choose,jump,rule,observe,suspend,reset,clearLibraryView:()=>{libraryView=null;},preview,hero,followTarget,recommend,returnToPicker,active:()=>!!selected};
+  return {open,guidesChanged,back,choose,jump,rule,observe,suspend,reset,clearLibraryView:()=>{libraryView=null;},preview,hero,followTarget,recommend,returnToPicker,active:()=>!!selected};
 })();

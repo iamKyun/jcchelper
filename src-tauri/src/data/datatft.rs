@@ -424,7 +424,43 @@ fn fill_guides(
     }
 }
 
-pub fn sync(dir: &Path, old: &V, status: impl Fn(String) + Sync) -> Result<V> {
+fn persist(dir: &Path, db: &V) -> Result<()> {
+    atomic(&dir.join("library.json"), &serde_json::to_vec(db)?)
+        .context("无法保存阵容，请检查磁盘空间和目录写入权限")
+}
+
+// The optional details use the same validated roster and the same sync
+// owner. A slow strategy endpoint must not hold up the first playable board.
+fn publish_ranking(dir: &Path, old: &V, db: &mut V, ready: impl FnOnce(&V)) -> Result<()> {
+    let source = db["strategyRevision"].as_i64().unwrap_or_default();
+    let now = Utc::now().timestamp();
+    if !list(&db["comps"])
+        .iter()
+        .any(|c| guides::priority(c, source, now).is_some())
+        || !matches!(
+            super::library_change(old, db),
+            super::LibraryChange::Replace
+        )
+    {
+        return Ok(());
+    }
+    // If the app closes between these two writes, the list is readable
+    // and a missing guide will be retried at the next startup.
+    let schema = db.as_object_mut().and_then(|m| m.remove("strategySchema"));
+    persist(dir, db)?;
+    if let Some(schema) = schema {
+        db["strategySchema"] = schema;
+    }
+    ready(db);
+    Ok(())
+}
+
+pub fn sync(
+    dir: &Path,
+    old: &V,
+    status: impl Fn(String) + Sync,
+    ready: impl FnOnce(&V),
+) -> Result<V> {
     let deadline = Instant::now() + SYNC_TIMEOUT;
     status("正在核对赛季 · jcc.datatft.com".into());
     fs::create_dir_all(dir).context("无法创建数据目录，请检查程序目录写入权限")?;
@@ -447,6 +483,7 @@ pub fn sync(dir: &Path, old: &V, status: impl Fn(String) + Sync) -> Result<V> {
     let data = api(dir, &client, "list", list_request(set, version), deadline)?;
     let mut db = assemble(set, &path, &cat, &rank, &data, old)?;
     guides::prepare(dir, &mut db, old);
+    publish_ranking(dir, old, &mut db, ready)?;
     let until = deadline.min(Instant::now() + GUIDE_TIMEOUT);
     fill_guides(&mut db, &cat, until, &status, |id| {
         // An unreachable optional endpoint need not use the whole time
@@ -454,9 +491,8 @@ pub fn sync(dir: &Path, old: &V, status: impl Fn(String) + Sync) -> Result<V> {
         let end = until.min(Instant::now() + GUIDE_REQUEST_TIMEOUT);
         api(dir, &client, "strategy", json!({"id":id}), end)
     });
-    status("正在核对并保存阵容…".into());
-    atomic(&dir.join("library.json"), &serde_json::to_vec(&db)?)
-        .context("无法保存阵容，请检查磁盘空间和目录写入权限")?;
+    status("正在保存阵容与攻略…".into());
+    persist(dir, &db)?;
     guides::save(dir, &db);
     Ok(db)
 }
@@ -481,7 +517,8 @@ pub fn detail(dir: &Path, db: &V, id: &str, guide_only: bool) -> Result<V> {
             "该阵容已有站位"
         );
     }
-    let deadline = Instant::now() + SYNC_TIMEOUT;
+    guard(dir)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
     let client = client()?;
     let set = db["set"].as_u64().context("缺少赛季")?;
     let cat = catalog(dir, &client, set, strval(&db["catalogAsset"]), deadline)?;
@@ -575,7 +612,28 @@ mod tests {
             std::env::var_os("BUDDY_DATATFT_SYNC").context("dedicated sync directory")?,
         );
         let old = super::super::load(&dir).unwrap_or(V::Null);
-        let db = sync(&dir, &old, |s| println!("{s}"))?;
+        let start = Instant::now();
+        let mut early = None;
+        let db = sync(
+            &dir,
+            &old,
+            |s| println!("{s}"),
+            |ranking| {
+                assert!(valid(ranking));
+                assert!(super::super::load(&dir).is_some_and(|v| valid(&v)));
+                early = Some(ranking.clone());
+                println!("ranking available at {:?}", start.elapsed());
+            },
+        )?;
+        if let Some(snapshot) = &early {
+            match super::super::library_change(snapshot, &db) {
+                super::super::LibraryChange::Checked => println!("optional details unchanged"),
+                super::super::LibraryChange::Guides(rows) => {
+                    println!("{} new guides at {:?}", rows.len(), start.elapsed())
+                }
+                super::super::LibraryChange::Replace => bail!("unexpected second full refresh"),
+            }
+        }
         println!(
             "unchanged content: {}",
             super::super::same_library(&old, &db)
@@ -730,10 +788,12 @@ mod tests {
                 );
             }
         }
-        assert!(sync(dir.path(), &V::Null, |_| {})
-            .unwrap_err()
-            .to_string()
-            .contains("限制访问"));
+        assert!(
+            sync(dir.path(), &V::Null, |_| {}, |_| panic!("rate limited"))
+                .unwrap_err()
+                .to_string()
+                .contains("限制访问")
+        );
         assert_eq!(fs::read(library)?, b"prior");
         Ok(())
     }
@@ -822,6 +882,19 @@ mod tests {
         let local = tempfile::tempdir()?;
         assert!(guides::needs_upgrade(&db));
         guides::prepare(local.path(), &mut complete, &V::Null);
+        // Simulate closing the client before any optional requests complete.
+        let mut snapshot = None;
+        publish_ranking(local.path(), &V::Null, &mut complete, |view| {
+            let stored = super::super::load(local.path()).expect("validated list saved first");
+            assert!(super::super::stale(&stored));
+            assert_eq!(stored["comps"], view["comps"]);
+            snapshot = Some(view.clone());
+        })?;
+        let snapshot = snapshot.expect("first ranking");
+        // A refresh of a visible, unchanged board must not publish twice.
+        publish_ranking(local.path(), &snapshot, &mut complete, |_| {
+            panic!("duplicate ranking")
+        })?;
         fill_guides(
             &mut complete,
             &cat,
@@ -829,6 +902,13 @@ mod tests {
             &|_| {},
             |id| raw(&format!("strategies/{id}.json")),
         );
+        assert!(matches!(super::super::library_change(&snapshot,&complete),
+            super::super::LibraryChange::Guides(rows) if rows.len()==list(&complete["comps"]).iter().filter(|row| row["kind"]=="guide").count()));
+        persist(local.path(), &complete)?;
+        assert_eq!(super::super::load(local.path()).as_ref(), Some(&complete));
+        publish_ranking(local.path(), &V::Null, &mut complete, |_| {
+            panic!("no pending details")
+        })?;
         for comp in list(&complete["comps"]) {
             if comp["kind"] == "guide" {
                 for k in ["core", "open", "early", "mid", "late"] {

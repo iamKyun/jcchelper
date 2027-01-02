@@ -451,6 +451,17 @@ const Coach=(()=>{
       play:{immediate:title,tempo:{},gear:{assigned:[],matches:[]}},route:{},recruits:[],records:[],
       context:{buyable:[],events:[]},signature,reviewKey:signature};
   }
+  function knowledgeRecords(b,r,play){
+    if(!hasEvidence(b)||!play.strategies)return [];
+    const guide=book.entries.filter(k=>k.source==='运营参考'&&(!k.id||k.id===r.c.compId))
+      .map(k=>({k,rank:play.strategies.findIndex(key=>k.signals?.includes(key))})).filter(x=>x.rank>=0)
+      .sort((x,y)=>Number(!!y.k.id)-Number(!!x.k.id)||x.rank-y.rank)[0]?.k;
+    return [
+      ...(guide?[guide]:[]),
+      ...play.strategies.map(key=>book.entries.find(k=>k.source==='教练策略'&&k.id===key)).filter(Boolean),
+      ...book.entries.filter(k=>k.id===r.c.compId&&!['教练策略','运营参考',SeasonBook.guideSource].includes(k.source))
+    ];
+  }
   function plan(b,rows,commit=true){
     if(!rows.length){if(commit)teamChoices.clear();return null;}
     const r={...rows[0]};
@@ -592,14 +603,7 @@ const Coach=(()=>{
       rivals.some(Boolean)?'暂无有效侦察，重新查看对手后再判断。':recentSightings()||'还没有记录对手。';
     const part=play.gear.draft.find(g=>g.now);
     const item=play.gear.assigned[0]?.tip||(part?'选秀留意 '+pickName(part.id)+'，可合 '+pickName(part.equipId):'');
-    const guide=book.entries.filter(k=>k.source==='运营参考'&&(!k.id||k.id===r.c.compId))
-      .map(k=>({k,rank:play.strategies.findIndex(key=>k.signals?.includes(key))})).filter(x=>x.rank>=0)
-      .sort((x,y)=>Number(!!y.k.id)-Number(!!x.k.id)||x.rank-y.rank)[0]?.k;
-    const records=hasEvidence(b)?[
-      ...(guide?[guide]:[]),
-      ...play.strategies.map(key=>book.entries.find(k=>k.source==='教练策略'&&k.id===key)).filter(Boolean),
-      ...book.entries.filter(k=>k.id===r.c.compId&&!['教练策略','运营参考',SeasonBook.guideSource].includes(k.source))
-    ]:[];
+    const records=knowledgeRecords(b,r,play);
     // No capture pixels, opponent names, preview vectors, API settings or window metadata.
     const context={
       history:history.filter(h=>h.round!==b.round&&E.age(b.round,h.round)<=7).slice(-3),prior_turns:b.priorTurns||[],
@@ -742,7 +746,13 @@ const Coach=(()=>{
       gear:play.gear.assigned.map(g=>[g.equipId,g.heroId,g.receiver??null,g.mode]),
       manual:hasManualInput(),ai:!!config.enabled};
   }
-  function update(b,rows){
+  function guidesChanged(teams){
+    if(!last||!teams.includes(last.r.c)||currentGuide(last.b,last.r)===guideText)return;
+    // Rank, shop, session and spending evidence did not change. Revoke
+    // obsolete model output locally; new decisions still need a game event.
+    update(last.b,last.rows,true);
+  }
+  function update(b,rows,localOnly=false){
     const text=currentGuide(b,rows[0]);
     if(text!==guideText){guideText=text;guideRevision++;}
     last=plan(b,rows);
@@ -763,8 +773,10 @@ const Coach=(()=>{
     if(!$('#hudEnabled').checked||hasManualInput())agenda.forgetDisplay();
     if(boardMark&&(!onBoard()||!currentMark()))boardMark=null;
     if(onBoard()&&!b.combat&&!b.rolling&&answer&&answerFor!==last.signature){answer='';answerFor='';}
-    if(last&&onBoard()&&!auto.roundHeld&&!hasManualInput())Journal.track(last,{serial,at:state.time,traits:observedTraits});
-    else Journal.interrupt();
+    if(!localOnly){
+      if(last&&onBoard()&&!auto.roundHeld&&!hasManualInput())Journal.track(last,{serial,at:state.time,traits:observedTraits});
+      else Journal.interrupt();
+    }
     if(last?.context.plans&&answerFor===last.signature&&answer&&realtime()){
       const selected=Playbook.selectPlan(db,last,answerChoice,answer.split('\n')[0]);
       if(selected)last=selected;
@@ -805,7 +817,7 @@ const Coach=(()=>{
     if(onBoard()&&(b.combat||b.rolling)){
       clearTimeout(scheduled);cancelPending();Timeline.stale(b.combat?'战斗中':'商店刷新');return;
     }
-    if(onBoard()){
+    if(onBoard()&&!localOnly){
       if(native&&$('#matchLog').checked&&Number.isInteger(serial)&&!b.draft)send('matchPlan',{serial,plan:diagnosticPlan(last)});
       agenda.observe(last);Journal.observe(last);
     }
@@ -813,6 +825,10 @@ const Coach=(()=>{
     if(b.draft){Timeline.local('选秀参考','根据现有装备和目标阵容推算');return;}
     if(source==='replay'){Timeline.local(b.combat?'回放 · 战斗中':'回放预览','');return;}
     if(preview){Timeline.local('本地预览','截图仅在本地分析');return;}
+    if(localOnly){
+      if(!busy&&!answer)Timeline.local('本地建议','');
+      return;
+    }
     autoAsk();
   }
   function invoke(payload){
@@ -999,9 +1015,10 @@ const Coach=(()=>{
       '<div class="opponents">'+rivals.map((x,i)=>x?'<div class="cRow"><b>'+(i+1)+' 号</b><span>'+esc(valid(x.id)?.name||'暂不能确定')+'</span><small>'+esc(x.method+when(x)+' '+unitList(x.units.slice(0,4)))+'</small>'+act('dropRival','移除',i,'text')+'</div>':'').join('')+'</div>'+
       (rivals.some(Boolean)&&recentSightings()?tip(recentSightings()):rivals.some(Boolean)||recentSightings()?'':tip('暂无记录。'));
   }
-  let lookupRequest=0;
+  let lookupRequest=0,lookupLibrary=null;
   function clearLookup(){
     clearTimeout(lookupTimer);lookupRequest++;
+    lookupLibrary=null;
     $('#lookup').value='';
     $('#lookupHits').replaceChildren();
   }
@@ -1013,13 +1030,58 @@ const Coach=(()=>{
         '<div class="sectionRows">'+sectionRows(s.items)+'</div></details>'
     ).join('')||tip(searching?'没有找到相关资料':'暂时没有本赛季的资料，请先同步数据。');
   }
-  function showKnowledge(){
+  function showKnowledge(preserve=false){
     $('#bookCount').textContent=num(book.count)+' 条资料';
     $('#bookVersion').textContent=book.version&&db?'S'+db.set+' · '+book.version:'本赛季';
     const query=$('#lookup').value.trim();
     clearTimeout(lookupTimer);lookupRequest++;
     if(query&&db){send('lookup',{query,request:lookupRequest});return;}
+    const previous=preserve&&lookupLibrary===db?$$('#lookupHits details[data-section]'):[];
+    lookupLibrary=db;
+    const top=previous.length?$('.settingsBody').scrollTop:0;
     showSections(book.entries);
+    if(previous.length){
+      // The guide group loads from the new index. Keep other lazy sections
+      // (including later pages) when the season and group size still match.
+      for(const el of $$('#lookupHits details[data-section]')){
+        const old=previous.find(s=>s.dataset.section===el.dataset.section);
+        if(!old)continue;
+        const rows=el.querySelector('.sectionRows');
+        const oldRows=old.querySelector('.sectionRows');
+        if(el.dataset.section===SeasonBook.guideSource&&old.open&&oldRows.childElementCount){
+          el.dataset.restoreCount=Math.min(oldRows.childElementCount,Number(el.dataset.count));
+          el.dataset.restoreTop=top;
+        }else if(el.dataset.section!==SeasonBook.guideSource&&old.dataset.count===el.dataset.count&&
+          !rows.childElementCount&&!old.dataset.loading){
+          rows.replaceWith(oldRows);
+          const more=old.querySelector('.sectionMore');
+          if(more)el.append(more);
+        }
+        el.open=old.open;
+      }
+      $('.settingsBody').scrollTop=top;
+    }
+  }
+  function refreshKnowledge(data){
+    if(!db||data?.version!==db.version||!Array.isArray(data.entries))return;
+    const previous=book;
+    book=data;
+    // The summary can arrive just before the matching diagram. It contains
+    // reference material only, never a reason to select a roster or ask AI.
+    if(last&&!last.awaitingHex){
+      last.records=knowledgeRecords(last.b,last.r,last.play);
+      if(dialog.open&&$('#coachHome')){
+        const keep=$('#coachHome .sources')?.open;
+        $('#coachHome').innerHTML=overview();
+        if(keep&&$('#coachHome .sources'))$('#coachHome .sources').open=true;
+      }
+    }
+    if(!Settings.visible?.()||$('#aiPane').hidden)return;
+    if(!$('#sourceBook').hidden)showKnowledge(true);
+    else if(!$('#guideBook').hidden){
+      const builtins=list=>JSON.stringify(list.filter(k=>k.source==='运营参考'));
+      if(builtins(previous.entries)!==builtins(book.entries))Notebook.paint();
+    }
   }
   function loadSection(section){
     if(section.dataset.loading||$('#lookup').value.trim()||!db)return;
@@ -1037,6 +1099,15 @@ const Coach=(()=>{
     if(list.childElementCount!==data.offset||data.rows.some(row=>row.source!==data.source))return;
     section.querySelector('.sectionMore')?.remove();
     list.insertAdjacentHTML('beforeend',sectionRows(data.rows));
+    if(section.dataset.restoreCount){
+      if(section.open&&data.rows.length&&list.childElementCount<Number(section.dataset.restoreCount)){
+        loadSection(section);
+        return;
+      }
+      if(section.open)$('.settingsBody').scrollTop=Number(section.dataset.restoreTop);
+      delete section.dataset.restoreCount;
+      delete section.dataset.restoreTop;
+    }
     if(data.rows.length&&list.childElementCount<Number(section.dataset.count)){
       section.insertAdjacentHTML('beforeend','<button type="button" class="text sectionMore" data-more>查看更多</button>');
     }
@@ -1111,7 +1182,7 @@ const Coach=(()=>{
       return false;
     }
     if(type==='knowledge'){
-      if(db&&data.version===db.version){book=data;render(true);Settings.refreshData();}
+      refreshKnowledge(data);
     }else if(type==='results'){
       if(!$('#sourceBook').hidden&&db?.version===data.version&&lookupRequest===data.request&&$('#lookup')?.value.trim()===data.query){
         if(data.query)showSections(data.rows,true);
@@ -1161,6 +1232,12 @@ const Coach=(()=>{
       calls=Math.max(0,calls+(data.calls??1)-1);
       if(!fresh){
         lastSent='';report='';
+        if(cancelled===data.request){
+          // The canceling board/guide update has already withdrawn this
+          // message. Re-enter only the scheduler, never reset the shelf.
+          if(db)autoAsk();
+          return true;
+        }
       }else if(data.error){
         errCount++;report=data.error;lastSent='';
       }else{
@@ -1383,5 +1460,5 @@ const Coach=(()=>{
   return {matchReady:validFrame,profile:()=>({id:config.profileId,model:config.model}),
     posterProfile:()=>({profileId:config.profileId,name:config.name,base:config.base,model:config.model}),
     markState,confirmRequired,decideTeam,choiceVisible:teamChoices.visible,scoutVisible,scoutEvidence,diagnosticPlan,overlayPlan,currentMark,inGame,scouted,refreshing:()=>dirty&&!state?.held,current:()=>last,select,watching,toggleWatch,traitChoices,drawPiece,
-    guides:()=>book.entries.filter(k=>k.source==='运营参考'),sourceLink,showKnowledge,clearLookup,clearIntel,merge,update,receive,overlay,advance,reset,tick:autoAsk,newGame:Timeline.newGame,hasSession:Timeline.hasSession};
+    guides:()=>book.entries.filter(k=>k.source==='运营参考'),guidesChanged,sourceLink,showKnowledge,clearLookup,clearIntel,merge,update,receive,overlay,advance,reset,tick:autoAsk,newGame:Timeline.newGame,hasSession:Timeline.hasSession};
 })();

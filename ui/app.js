@@ -263,18 +263,38 @@ function card(r,index,b){
     '<div class="cta"><div class="hint">'+hint+'</div>'+match+detail+
     (local?Roster.actions(c):c.archive?'':copyButton(c,lead))+(game?Mains.orderButtons(c):'')+Mains.button(c)+'</div></article>';
 }
-function renderList(b,reset=false){
+function renderList(b,reset=false,localOnly=false){
   const pool=mismatch?null:Mains.rank(b);
   LiveDesk.update(pool,b);
   result=pool?.rows||[];
   const main=result[0]?.c;
   if(!b.lock&&main&&Mains.has(main))b.main=main.compId;
   else delete b.main;
-  Coach.update(b,result);
+  Coach.update(b,result,localOnly);
   if(tab==='review'){Journal.paint();return;}
   Guide.observe(b,result[0]);
   if(tab==='library'&&Guide.active())return;
   LiveDesk.renderShelf(()=>paintTeams(b,pool,reset),mismatch);
+}
+function guideChanges(teams,diagram=false){
+  if(!teams?.length)return;
+  // Loading a diagram may introduce an opening board or usual augments.
+  // A paragraph-only update cannot change ranking or grant an action.
+  if(diagram){
+    if(Coach.current()?.r.c===teams[0])renderList(boardNow(),false,true);
+    else if(tab==='library'&&!Guide.active())paintTeams(boardNow(),null,false);
+  }else{
+    Coach.guidesChanged(teams);
+    if(tab==='library'&&!Guide.active()){
+      const ids=new Set(teams.map(c=>c.compId));
+      for(const row of $$('#list article[data-comp]')){
+        if(!ids.has(row.dataset.comp))continue;
+        const detail=row.querySelector('button[data-do="detail"]');
+        if(detail)Actions.set(detail,'book','查看 DataTFT 运营攻略与站位','攻略');
+      }
+    }
+  }
+  Guide.guidesChanged(teams,diagram);
 }
 function paintTeams(b,pool,reset){
   const list=$('#list'),top=reset?0:list.scrollTop;
@@ -719,12 +739,10 @@ function receive(msg){
       const team=db.comps.find(c=>c.compId===data.comp.compId&&c.kind==='guide');
       if(!team||!Array.isArray(data.comp.heroes)||team.heroes.length!==data.comp.heroes.length||
         team.heroes.some((h,i)=>h.heroId!==data.comp.heroes[i]?.heroId))break;
-      if(data.guideOnly){
-        if(!SeasonBook.applyGuide(db,team,data.comp))break;
-      }else Object.assign(team,data.comp);
-      if(Coach.current()?.r.c===team||tab==='library'&&!Guide.active())renderList(boardNow());
-      Guide.diagramReady(team);
-      Settings.refreshData();
+      const apply=data.guideOnly?SeasonBook.applyGuide:SeasonBook.applyDiagram;
+      if(!apply(db,team,data.comp))break;
+      guideChanges([team],!data.guideOnly);
+      if(!$('#dataPane').hidden)Settings.refreshData();
       break;
     }
     case 'art':refreshArt(data);break;
@@ -740,7 +758,8 @@ function receive(msg){
     case 'visionStatus':Settings.vision(data);break;
     case 'progress':LibrarySync.progress(data);break;
     case 'libraryChecked':LibrarySync.checked(data);break;
-    case 'syncIssue':LibrarySync.failed(data);break;
+    case 'libraryGuides':guideChanges(LibrarySync.guides(data));break;
+    case 'syncIssue':LibrarySync.failed(data,true);break;
     case 'error':
       stopSettlement();
       if(live&&data==='等待金铲铲 PC 版启动'&&(mismatch||Coach.hasSession()||Journal.active())){

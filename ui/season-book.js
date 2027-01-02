@@ -64,7 +64,12 @@ const SeasonBook=(()=>{
     const ready=list.filter(c=>c.present),partial=ready.filter(c=>c.missing.length).length;
     return '运营攻略 '+ready.length+' / '+list.length+' 套'+(partial?'，其中 '+partial+' 套仅有部分段落':'');
   }
-  function applyGuide(db,c,next){
+  function validSync(sync){
+    return sync===undefined||!!sync&&typeof sync==='object'&&!Array.isArray(sync)&&
+      Object.entries(sync).every(([k,v])=>['checked','failed','source','detail'].includes(k)&&
+        Number.isSafeInteger(v)&&v>=0);
+  }
+  function guidePatch(db,c,next){
     if(!published(db,c)||c.strategyRosterConflict||!next||c.compId!==next.compId||c.name!==next.name||
        c.gameCode!==next.gameCode||c.kind!==next.kind||next.archive||next.imported||next.strategyRosterConflict||
        !Array.isArray(next.heroes)||!Array.isArray(c.heroes)||c.heroes.length!==next.heroes.length||
@@ -76,8 +81,71 @@ const SeasonBook=(()=>{
     const last=c.strategySync?.detail;
     if(last&&!(next.strategySync?.detail>=last))return false;
     const {strategyGuide,strategySync,strategyKey}=next;
-    Object.assign(c,{strategyGuide,strategySync,strategyKey});
+    if(Array.isArray(strategyGuide)||Object.entries(strategyGuide).some(([k,v])=>
+      !fields.some(([name])=>name===k)||typeof v!=='string'))return false;
+    if(!validSync(strategySync))return false;
+    return {strategyGuide,strategySync,strategyKey};
+  }
+  function applyGuide(db,c,next){
+    const patch=guidePatch(db,c,next);
+    if(!patch)return false;
+    Object.assign(c,patch);
     return true;
+  }
+  function equalValue(a,b){
+    if(a===b)return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equalValue(a[k],b[k]));
+  }
+  function onlyChanges(c,next,patch){
+    for(const key of new Set([...Object.keys(c),...Object.keys(next)])){
+      if(Object.hasOwn(patch,key))continue;
+      if(!Object.hasOwn(c,key)||!Object.hasOwn(next,key)||!equalValue(c[key],next[key]))return false;
+    }
+    return true;
+  }
+  function applyDiagram(db,c,next){
+    // A manual formation read adds positions, an opening example and the
+    // usual augments. Keep measured stages and all other roster data intact.
+    if(!published(db,c)||!Array.isArray(c.heroes)||!Array.isArray(next?.heroes)||!c.heroes.length||next.heroes.length!==c.heroes.length||
+      !next.diagram||next.diagram.lead!==c.heroes.find(h=>h.isCarry)?.heroId||!Array.isArray(next.opening)||!Array.isArray(next.augments)||
+      c.heroes.some(h=>h.position)||new Set(next.heroes.map(h=>h?.position)).size!==c.heroes.length||
+      next.heroes.some((h,i)=>!h||typeof h.position!=='string'||!/^[1-4],[1-7]$/.test(h.position)||
+        !onlyChanges(c.heroes[i],h,{position:true})))return false;
+    const patch={heroes:next.heroes,opening:next.opening,augments:next.augments,diagram:next.diagram};
+    if(next.strategyGuide){
+      const notes=guidePatch(db,c,next);
+      if(!notes)return false;
+      Object.assign(patch,notes);
+    }else if(!c.strategyGuide){
+      // A verified diagram may have no guide prose. Cache metadata remains
+      // optional and must not turn the empty entry into a readable guide.
+      if(c.strategyKey&&c.strategyKey!==next.strategyKey||next.strategyKey!==undefined&&!/^[0-9a-f]{64}$/.test(next.strategyKey)||
+        !validSync(next.strategySync)||(c.strategySync?.detail||0)>(next.strategySync?.detail||0))return false;
+      if(next.strategyKey)patch.strategyKey=next.strategyKey;
+      if(next.strategySync)patch.strategySync=next.strategySync;
+    }
+    if(!onlyChanges(c,next,patch))return false;
+    Object.assign(c,patch);
+    return true;
+  }
+  function applyGuides(db,changes){
+    if(!Array.isArray(db?.comps)||!Array.isArray(changes)||!changes.length||changes.length>db.comps.length)return null;
+    // Validate the entire batch before touching any shared roster. These
+    // objects are also held by the editor, the board and the live coach.
+    const patches=new Map();
+    for(const next of changes){
+      if(!next||typeof next.compId!=='string'||!next.compId)return null;
+      const matches=db.comps.filter(c=>c.compId===next.compId);
+      if(matches.length!==1)return null;
+      const c=matches[0],patch=guidePatch(db,c,next);
+      if(!patch||patches.has(c)||equalValue(c.strategyGuide,next.strategyGuide))return null;
+      if(!onlyChanges(c,next,patch))return null;
+      patches.set(c,patch);
+    }
+    for(const [c,patch] of patches)Object.assign(c,patch);
+    return [...patches.keys()];
   }
   function paragraphs(body){
     const notes={};
@@ -104,6 +172,6 @@ const SeasonBook=(()=>{
     });
     return rows.length?'<dl class="guideNotes">'+rows.join('')+'</dl>':'';
   }
-  return {groups,canEdit,caption,key,guideSource,guide,coverage,coverageLabel,applyGuide,paragraphs,guidePhase,guideHTML};
+  return {groups,canEdit,caption,key,guideSource,guide,coverage,coverageLabel,applyGuide,applyGuides,applyDiagram,paragraphs,guidePhase,guideHTML};
 })();
 if(typeof module!=='undefined')module.exports=SeasonBook;

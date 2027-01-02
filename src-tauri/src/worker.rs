@@ -232,7 +232,7 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                     // A metadata-only sync can replace the Arc while icons
                     // are downloading. Retain them only for an identical catalog.
                     let current = state.lib.read().unwrap().clone();
-                    if Arc::ptr_eq(&db, &current) || crate::data::same_library(&db, &current) {
+                    if Arc::ptr_eq(&db, &current) || crate::data::same_artwork(&db, &current) {
                         r.update_art(tables);
                     }
                 }

@@ -52,6 +52,29 @@ assert.notEqual(book.key('运营参考','','甲','https://a','19.2d'),book.key('
     assert.equal(noText.strategyGuide,notes);
   }
   assert.equal(book.guide(db,{...c}),null);
+  const unseen={kind:'guide',name:'未加载站位',compId:'75',heroes:[
+    {heroId:'1234',isCarry:true},{heroId:'2222',isCarry:false}],steps:[{peopleNum:6}],conditions:[]};
+  const diagramDb={...db,comps:[unseen]},steps=unseen.steps;
+  const diagram={...structuredClone(unseen),heroes:unseen.heroes.map((h,i)=>({...h,position:i?'1,4':'4,3'})),
+    diagram:{lead:'1234',positions:{'1234':23,'2222':3}},augments:['临时增益'],opening:[],
+    strategyGuide:notes,strategyKey:'a'.repeat(64),strategySync:{detail:42}};
+  for(const bad of [{name:'更名'},{diagram:{lead:'2222'}},{steps:[{peopleNum:7}]},{strategyKey:'invalid'},
+    {conditions:[{type:'hex',value:'1'}]},{heroes:diagram.heroes.map(h=>({...h,position:'4,3'}))},
+    {heroes:diagram.heroes.map(h=>({...h,isCarry:!h.isCarry}))}]){
+    assert.equal(book.applyDiagram(diagramDb,unseen,{...diagram,...bad}),false);
+    assert.equal(unseen.heroes[0].position,undefined);
+    assert.equal(unseen.strategyGuide,undefined);
+  }
+  const missing=structuredClone(unseen),without={...diagram};
+  delete without.strategyGuide;
+  assert.ok(book.applyDiagram({...db,comps:[missing]},missing,without));
+  assert.equal(missing.strategyGuide,undefined);
+  assert.equal(missing.heroes[0].position,'4,3');
+  assert.ok(book.applyDiagram(diagramDb,unseen,diagram));
+  assert.equal(unseen.steps,steps);
+  assert.equal(unseen.strategyGuide,notes);
+  assert.equal(unseen.heroes[0].position,'4,3');
+  assert.equal(book.applyDiagram(diagramDb,unseen,diagram),false,'an existing diagram cannot be overwritten by a late manual fetch');
   for(const delta of [{archive:{}},{imported:true},{kind:'roster'},{strategyKey:'stale'}]){
     const other={...c,...delta};
     assert.equal(book.guide({...db,comps:[other]},other),null);

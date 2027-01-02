@@ -57,9 +57,11 @@ const LibrarySync=(()=>{
     else if(retryAt){retryAt=0;issue='现在可以重新同步。';}
     refresh();
   }
-  function failed(data){
+  function failed(data,awaitProgress=false){
     clear();
-    if(!data?.silent)phase='';
+    // Native failures arrive while the writer still owns the sync. Only a
+    // rejected dispatch (no native owner) has to clear this phase itself.
+    if(!awaitProgress&&!data?.silent)phase='';
     issue=data?.message||'无法同步赛季资料，请检查网络后重试。';
     if(Number.isSafeInteger(data?.retryAt)){
       const delay=data.retryAt*1000-Date.now();
@@ -117,19 +119,34 @@ const LibrarySync=(()=>{
     if(!started)controls(false);
     refresh();
   }
-  function checked(data){
-    // A timestamp-only refresh should not recreate the active editor, board,
-    // roster list or notebook. Artwork may still be loading independently.
+  function sameCatalog(data){
     if(!db||!data||['provider','set','version','catalogAsset'].some(key=>data[key]!==db[key]))return false;
     if(typeof data.updated!=='string'||!Number.isFinite(Date.parse(data.updated))||
-      !Number.isSafeInteger(data.asOf)||data.asOf<=0||data.asOf<db.asOf)return false;
-    clear();
+      Date.parse(data.updated)<Date.parse(db.updated)||!Number.isSafeInteger(data.asOf)||data.asOf<=0||data.asOf<db.asOf)return false;
+    return true;
+  }
+  function stamp(data){
     db.updated=data.updated;
     db.asOf=data.asOf;
     $('#source').textContent=num(db.battles)+' 局  ·  '+new Date(db.updated).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 同步';
     if(!$('#dataPane').hidden)Settings.refreshData();
     refresh();
+  }
+  function checked(data){
+    // A timestamp-only refresh should not recreate the active editor, board,
+    // roster list or notebook. Artwork may still be loading independently.
+    if(!sameCatalog(data))return false;
+    clear();
+    stamp(data);
     return true;
   }
-  return {init,progress,artwork,failed,ready,checked,retry,refresh,diagram,loadDiagram};
+  function guides(data){
+    if(!sameCatalog(data)||typeof data.baseUpdated!=='string'||!data.baseUpdated||data.baseUpdated!==db.updated)return null;
+    const changed=SeasonBook.applyGuides(db,data.changes);
+    // A partial guide delivery is not the end of the enclosing sync. Leave
+    // the phase, throttling status and independent artwork request intact.
+    if(changed)stamp(data);
+    return changed;
+  }
+  return {init,progress,artwork,failed,ready,checked,guides,retry,refresh,diagram,loadDiagram};
 })();

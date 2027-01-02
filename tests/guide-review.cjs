@@ -8,7 +8,7 @@ const core=file=>require('../ui/'+file);
 const M=core('mains'),db=structuredClone(rounds.db);
 const noop=()=>{},empty=()=>({units:[],shop:[],traits:{}});
 const fields={autoScout:{checked:true},hudEnabled:{checked:true},fieldMarks:{checked:true},matchLog:{checked:true}};
-const calls=[],sent=[],finishes=[],clicks=[];
+const calls=[],sent=[],finishes=[],clicks=[],toggles=[];
 db.provider='datatft';
 const team=db.comps[0];
 Object.assign(team,{compId:'71',kind:'guide',strategyKey:'a'.repeat(64),
@@ -23,7 +23,8 @@ const context=vm.createContext({
   Journal:{interrupt:noop,track:noop,observe:noop,token:noop},Mains:{stamp:M.stamp,reset:noop,pinned:c=>c?.compId===fixed},
   Notebook:{match:()=>[],recall:()=>''},Settings:{goal:'balance'},TargetScan:{pending:false,cancel:noop},
   AIProfiles:{load:noop},Sounds:{stopSalute:noop,locked:noop},Guide:{open:noop,followTarget:noop},toast:noop,
-  document:{addEventListener:(type,fn)=>{if(type==='click')clicks.push(fn)}},$:selector=>fields[selector.slice(1)],dialog:{open:false},short:s=>s,
+  document:{addEventListener:(type,fn)=>{if(type==='click')clicks.push(fn);if(type==='toggle')toggles.push(fn)}},
+  $:selector=>fields[selector.slice(1)],dialog:{open:false},short:s=>s,
   clearTimeout:noop,setTimeout:noop,manual:empty(),excluded:empty(),live:true,mismatch:false,source:'live',
   lastBoard:'',signal:'',heroes:Object.fromEntries(db.heroes.map(h=>[h.id,h])),items:{},auto:empty(),state:null,TextEncoder,
   native:{core:{invoke:async(method,{msg})=>{assert.equal(method,'dispatch');calls.push(msg)}}},
@@ -118,6 +119,124 @@ reset();
   assert.doesNotMatch(JSON.stringify(sent),/另一套后期说明|后排主力|同补丁后期攻略|中后期核心思路/);
 }
 console.log('PASS • 同补丁只撤回本阵容当前阶段的旧答复和标记，文案更新不触发付费');
+reset();
+{
+  // Use the production event router. The editor, imported picture and
+  // current list stay open even when the local knowledge index is ready.
+  const app=fs.readFileSync(require.resolve('../ui/app.js'),'utf8');
+  const sync=fs.readFileSync(require.resolve('../ui/library-sync.js'),'utf8');
+  const before=context.render,preview={image:'打开的一图流'},editor={title:'未保存的本机策略'};
+  const overlays=[],refreshed=[],buttons=new Map(db.comps.map(c=>[c.compId,{caption:'详情'}]));
+  let renders=0,notebooks=0;
+  Object.assign(db,{updated:'2027-01-01T10:00:00+08:00',asOf:110,catalogAsset:'catalog-19'});
+  Object.assign(context,{Poster:{receive:()=>false,preview},Studio:{receive:()=>false,editor},num:String,
+    render:()=>{renders++;return paint();},Actions:{set:(el,glyph,label,caption)=>{el.caption=caption;}},
+    $$:key=>key==='#list article[data-comp]'?[...buttons].map(([comp,el])=>({dataset:{comp},querySelector:()=>el})):[],
+    tab:'library'});
+  for(const name of ['source','syncProgress','progress','dataStatus','sync','syncIssue','dataPane','aiPane','guideBook','sourceBook']){
+    fields[name]={hidden:true,setAttribute:noop};
+  }
+  fields.aiPane.hidden=false;
+  Object.assign(context.Notebook,{paint:()=>notebooks++});
+  Object.assign(context.Settings,{visible:()=>true,refreshData:()=>refreshed.push('settings')});
+  Object.assign(context.Guide,{active:()=>false,guidesChanged:(rows,d)=>overlays.push([rows,d])});
+  const receive=vm.runInContext([sync,app.slice(app.indexOf('function guideChanges('),app.indexOf('function paintTeams(')),
+    app.slice(app.indexOf('function receive(msg)'),app.indexOf('LibrarySync.init();')),'receive'].join('\n'),context);
+  const current=read(),started=asks()[0];
+  const event=(type,data)=>receive({type,data});
+  const change=(i,key,value)=>({...structuredClone(db.comps[i]),
+    strategyGuide:{...db.comps[i].strategyGuide,[key]:value},strategySync:{detail:111,checked:130}});
+  const sendBatch=changes=>event('libraryGuides',{provider:db.provider,set:db.set,version:db.version,
+    catalogAsset:db.catalogAsset,asOf:db.asOf+1,baseUpdated:db.updated,
+    updated:new Date(Date.parse(db.updated)+1000).toISOString(),changes});
+  const summary={version:db.version,count:1,entries:[{source:'运营参考',id:'71',title:'新资料'}]};
+  event('knowledge',{...summary,version:'old'});
+  assert.equal(coach.guides().length,0);
+  event('knowledge',summary);
+  assert.equal(coach.guides().length,1);
+  assert.equal(notebooks,0,'an open personal strategy editor is independent of public records');
+  assert.equal(renders,0);
+  assert.equal(coach.current(),current);
+  const initialSent=sent.length;
+  event('progress','正在补齐攻略 2 / 32');
+  sendBatch([change(1,'late','不同阵容的更新')]);
+  assert.equal(buttons.get('72').caption,'攻略');
+  assert.equal(buttons.get('71').caption,'详情');
+  assert.equal(coach.current(),current);
+  assert.equal(sent.length,initialSent);
+  sendBatch([change(0,'early','与后期无关的文字')]);
+  assert.equal(coach.current(),current);
+  assert.equal(cancel().length,0);
+  assert.equal(sent.length,initialSent);
+  sendBatch([change(0,'late','当前阶段新攻略')]);
+  assert.notEqual(coach.current().signature,current.signature);
+  assert.equal(coach.current().reviewKey,current.reviewKey);
+  assert.equal(cancel().length,1);
+  assert.equal(renders,0);
+  assert.equal(notebooks,0);
+  assert.equal(context.Poster.preview,preview);
+  assert.equal(context.Studio.editor,editor);
+  assert.equal(overlays.length,3);
+  assert.equal(overlays.at(-1)[0][0],db.comps[0]);
+  assert.equal(overlays.at(-1)[1],false);
+  assert.equal(refreshed.length,0);
+  assert.equal(fields.syncProgress.textContent,'正在补齐攻略 2 / 32');
+  assert.ok(fields.sync.disabled);
+  event('syncIssue',{message:'正在释放同步资源'});
+  assert.equal(fields.syncProgress.textContent,'正在补齐攻略 2 / 32');
+  assert.ok(fields.sync.disabled,'native progress owns the lock until its final empty event');
+  event('progress','');
+  assert.ok(!fields.sync.disabled);
+  reply(started);
+  assert.equal(renders,0,'a reply canceled by guide sync must not put the list back at the top');
+  assert.equal(coach.currentMark(),undefined);
+  assert.equal(asks().length,1);
+  assert.equal(finishes.length,0);
+  assert.doesNotMatch(JSON.stringify(calls),/不同阵容的更新|与后期无关的文字|当前阶段新攻略|未保存的本机策略/);
+  // The guide section is paged by the local index. A fresh summary should
+  // replace changed guide text without resetting other previously read pages.
+  const kind=context.SeasonBook.guideSource;
+  function section(source,count){
+    const el={dataset:{section:source,count:String(count)},matches:()=>true,open:false,
+      querySelector:s=>s==='.sectionRows'?el.list:null,insertAdjacentHTML:noop};
+    el.list={childElementCount:0,replaceWith:prior=>{el.list=prior},insertAdjacentHTML:(_,html)=>{
+      el.list.childElementCount+=html.split('class="sourceRow"').length-1;
+    }};
+    return el;
+  }
+  fields.sourceBook.hidden=false;
+  fields.bookCount={};fields.bookVersion={};fields.lookup={value:''};fields.settingsBody={scrollTop:200};
+  fields.lookupHits={children:[],set innerHTML(_){this.children=[section(kind,32),section('装备',90)]}};
+  context.esc=String;
+  context.$$=s=>s==='#lookupHits details[data-section]'?fields.lookupHits.children:[];
+  const indexed={version:db.version,count:122,entries:[],counts:{[kind]:32,'装备':90}};
+  event('knowledge',indexed);
+  const [guides,items]=fields.lookupHits.children;
+  for(const section of [guides,items]){section.open=true;section.list.childElementCount=32;}
+  event('knowledge',indexed);
+  const [fresh,untouched]=fields.lookupHits.children;
+  assert.ok(fresh.open&&untouched.open);
+  assert.equal(untouched.list,items.list);
+  assert.equal(fresh.list.childElementCount,0);
+  for(const listener of toggles)listener({target:fresh});
+  const nextPage=()=>sent.filter(m=>m.type==='lookup').at(-1).data;
+  const first=nextPage();
+  assert.equal(first.offset,0);
+  const page={version:db.version,query:'',rows:Array(16).fill({title:'队伍',source:kind,body:'前期　新的过渡'})};
+  event('results',{...page,...first,request:first.request-1});
+  assert.equal(fresh.list.childElementCount,0);
+  event('results',{...page,...first});
+  assert.equal(nextPage().offset,16);
+  event('results',{...page,...nextPage()});
+  assert.equal(fresh.list.childElementCount,32);
+  assert.equal(fields.settingsBody.scrollTop,200);
+  assert.equal(asks().length,1);
+  assert.equal(renders,0);
+  read('4-3');
+  assert.equal(asks().length,2);
+  context.render=before;context.tab='live';context.Settings.visible=()=>false;
+  console.log('PASS • 分批加载只更新攻略按钮与当前阶段，保留编辑、导图、已有棋盘和知识库个人区');
+}
 reset();
 {
   const invest=()=>read('2-3','early',{hp:83,gold:69,augmentIcons:[['30009']],shop:['3566']});

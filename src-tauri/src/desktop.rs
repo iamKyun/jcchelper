@@ -117,6 +117,62 @@ fn publish_library(app: &AppHandle, state: &StateRef, db: &Arc<Value>) {
     });
 }
 
+// First launch and an ordinary refresh can finish in either order. Queue
+// index work separately from the reader lock and never publish a stale result.
+fn publish_knowledge(app: &AppHandle, state: &StateRef) {
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let db = state.lib.read().unwrap().clone();
+    if db.is_null() {
+        return;
+    }
+    let result = crate::knowledge::summary(&state.dir, &db);
+    let current = state.lib.read().unwrap().clone();
+    // A check that only advanced timestamps does not enqueue another writer.
+    if !Arc::ptr_eq(&current, &db) && !data::same_library(&db, &current) {
+        return;
+    }
+    match result {
+        Ok(info) => post(app, "knowledge", info),
+        Err(_) => post(app, "toast", "知识库暂时无法更新，阵容库仍可用"),
+    }
+}
+
+fn install_library(app: &AppHandle, state: &StateRef, db: Arc<Value>) {
+    let prior = state.lib.read().unwrap().clone();
+    let delta = data::library_change(&prior, &db);
+    if matches!(delta, data::LibraryChange::Replace) {
+        crate::coach::cancel_poster();
+    }
+    *state.lib.write().unwrap() = db.clone();
+    let stamp = || {
+        json!({
+            "provider":db["provider"],"set":db["set"],"version":db["version"],
+            "catalogAsset":db["catalogAsset"],"updated":db["updated"],"asOf":db["asOf"]
+        })
+    };
+    match delta {
+        data::LibraryChange::Checked => {
+            post(app, "libraryChecked", stamp());
+            return;
+        }
+        data::LibraryChange::Guides(rows) => {
+            let mut patch = stamp();
+            patch["baseUpdated"] = prior["updated"].clone();
+            patch["changes"] = json!(rows);
+            post(app, "libraryGuides", patch);
+        }
+        data::LibraryChange::Replace => {
+            let _ = state.tx.send(Task::Library);
+            publish_library(app, state, &db);
+            #[cfg(not(feature = "smoke"))]
+            worker::startup_preview(app, state);
+        }
+    }
+    post(app, "progress", "更新攻略与对局知识库…");
+    publish_knowledge(app, state);
+}
+
 // Each owner of the data lock posts a final empty progress event. A request
 // racing the first event must never leave the WebView in a busy state.
 fn sync(app: AppHandle) {
@@ -128,48 +184,29 @@ fn sync(app: AppHandle) {
     thread::spawn(move || {
         low_priority();
         let old = state.lib.read().unwrap().clone();
-        match data::sync(&state.dir, &old, |s| post(&app, "progress", s)) {
+        let mut started_art = false;
+        let result = data::sync(
+            &state.dir,
+            &old,
+            |s| post(&app, "progress", s),
+            |ranking| {
+                install_library(&app, &state, Arc::new(ranking.clone()));
+                started_art = app.state::<ArtworkQueue>().0.try_send(()).is_ok();
+            },
+        );
+        match result {
             Ok(db) => {
-                let same = data::same_library(&old, &db);
-                let note = data::sync_summary(&db, same);
-                let db = Arc::new(db);
-                {
-                    let mut lib = state.lib.write().unwrap();
-                    if !same {
-                        crate::coach::cancel_poster();
-                    }
-                    *lib = db.clone();
-                }
-                if same {
-                    post(
-                        &app,
-                        "libraryChecked",
-                        json!({
-                            "provider":db["provider"],"set":db["set"],"version":db["version"],
-                            "catalogAsset":db["catalogAsset"],"updated":db["updated"],"asOf":db["asOf"]
-                        }),
-                    );
-                } else {
-                    let _ = state.tx.send(Task::Library);
-                    publish_library(&app, &state, &db);
-                    #[cfg(not(feature = "smoke"))]
-                    worker::startup_preview(&app, &state);
-                    post(&app, "progress", "更新攻略与对局知识库…");
-                    if crate::knowledge::sync(&state.dir, &db).is_ok() {
-                        if let Ok(info) = crate::knowledge::summary(&state.dir, &db) {
-                            post(&app, "knowledge", info);
-                        }
-                    } else {
-                        post(&app, "toast", "知识库更新失败，保留本地资料");
-                    }
-                }
+                let note = data::sync_summary(&db, data::same_library(&old, &db));
+                install_library(&app, &state, Arc::new(db));
                 // A throttled optional detail does not invalidate the list.
                 // Publish its cooldown after ready() clears prior errors.
                 if let Some(until) = data::retry_at(&state.dir) {
                     post(&app, "syncIssue", json!({"retryAt":until,"silent":true}));
                 }
                 post(&app, "toast", note);
-                let _ = app.state::<ArtworkQueue>().0.try_send(());
+                if !started_art {
+                    let _ = app.state::<ArtworkQueue>().0.try_send(());
+                }
             }
             Err(e) => {
                 post(
@@ -210,9 +247,10 @@ fn fetch_strategy(app: AppHandle, id: String, version: String, set: u64, guide_o
                 .and_then(|items| items.iter_mut().find(|e| e["compId"] == id))
                 .context("阵容已更新")?;
             *team = item.clone();
-            let mut current = state.lib.write().unwrap();
+            // The same busy owner excludes both other writers. Do not
+            // block the reader while validating or writing the full cache.
             anyhow::ensure!(
-                Arc::ptr_eq(&current, &active) && data::valid(&fresh),
+                Arc::ptr_eq(&state.lib.read().unwrap(), &active) && data::valid(&fresh),
                 "阵容已更新，请重试"
             );
             data::atomic(
@@ -220,28 +258,24 @@ fn fetch_strategy(app: AppHandle, id: String, version: String, set: u64, guide_o
                 &serde_json::to_vec(&fresh)?,
             )?;
             let db = Arc::new(fresh);
-            *current = db.clone();
-            drop(current);
+            *state.lib.write().unwrap() = db.clone();
             data::save_guide_cache(&state.dir, &db);
             // A prose-only update cannot affect the reader. Preserve its
             // tracking, the live board and the player's current drag.
             if !guide_only {
                 let _ = state.tx.send(Task::Library);
             }
-            if crate::knowledge::sync(&state.dir, &db).is_ok() {
-                if let Ok(info) = crate::knowledge::summary(&state.dir, &db) {
-                    post(&app, "knowledge", info);
-                }
-            }
             Ok(item)
         })();
-        state.busy.store(false, Ordering::SeqCst);
         match result {
-            Ok(comp) => post(
-                &app,
-                "strategyDetail",
-                json!({"comp":comp,"set":set,"version":version,"guideOnly":guide_only}),
-            ),
+            Ok(comp) => {
+                post(
+                    &app,
+                    "strategyDetail",
+                    json!({"comp":comp,"set":set,"version":version,"guideOnly":guide_only}),
+                );
+                publish_knowledge(&app, &state);
+            }
             Err(e) => {
                 if let Some(until) = data::retry_at(&state.dir) {
                     post(
@@ -254,6 +288,7 @@ fn fetch_strategy(app: AppHandle, id: String, version: String, set: u64, guide_o
                 }
             }
         }
+        state.busy.store(false, Ordering::SeqCst);
         post(&app, "progress", "");
     });
 }
@@ -323,13 +358,10 @@ fn route(app: AppHandle, msg: Value) -> Result<()> {
                 #[cfg(not(feature = "smoke"))]
                 worker::startup_preview(&app, &state);
                 let client = app.clone();
-                let dir = state.dir.clone();
-                let data = lib.clone();
+                let shared = state.inner().clone();
                 thread::spawn(move || {
                     low_priority();
-                    if let Ok(info) = crate::knowledge::summary(&dir, &data) {
-                        post(&client, "knowledge", info);
-                    }
+                    publish_knowledge(&client, &shared);
                 });
             }
             if !cfg!(feature = "smoke") && data::stale(&lib) {

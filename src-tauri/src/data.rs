@@ -305,28 +305,115 @@ fn same_fields(a: &V, b: &V, ignore: &[&str]) -> bool {
             .all(|k| ignore.contains(&k.as_str()) || a.contains_key(k))
 }
 
-// A successful recheck can update local and source timestamps without
-// changing a single visible item. Keep the current reader and editor only
-// when every actual field, including the order of the teams, is unchanged.
-pub fn same_library(old: &V, db: &V) -> bool {
-    let (Some(before), Some(after)) = (old["comps"].as_array(), db["comps"].as_array()) else {
+// If all non-guide fields match, preserve the active board, editor and
+// selections. Only verified, additive paragraphs may use the smaller event.
+#[derive(Debug, PartialEq)]
+pub(crate) enum LibraryChange<'a> {
+    Checked,
+    Guides(Vec<&'a V>),
+    Replace,
+}
+
+fn known_check_times(row: &V) -> bool {
+    row.get("strategySync").is_none_or(|s| {
+        s.as_object().is_some_and(|m| {
+            m.iter().all(|(k, v)| {
+                matches!(k.as_str(), "checked" | "failed" | "source" | "detail") && v.is_u64()
+            })
+        })
+    })
+}
+
+fn compatible_guide(old: &V, next: &V, db: &V) -> bool {
+    let Some(set) = db["set"].as_u64() else {
         return false;
     };
-    !before.is_empty()
-        && before.len() == after.len()
-        && same_fields(old, db, &["comps", "updated", "asOf", "strategyRevision"])
-        && before.iter().zip(after).all(|(a, b)| {
-            same_fields(a, b, &["strategySync"])
-                && [a, b].iter().all(|row| {
-                    row.get("strategySync").is_none_or(|s| {
-                        s.as_object().is_some_and(|m| {
-                            m.keys().all(|k| {
-                                matches!(k.as_str(), "checked" | "failed" | "source" | "detail")
-                            })
-                        })
+    let Some(key) = guides::key(set, strval(&db["version"]), next) else {
+        return false;
+    };
+    if db["provider"] != PROVIDER
+        || next["strategyKey"] != key
+        || old.get("strategyKey").is_some_and(|k| k != &key)
+        || old["strategySync"]["detail"].as_u64().unwrap_or(0)
+            > next["strategySync"]["detail"].as_u64().unwrap_or(0)
+    {
+        return false;
+    }
+    // A checked guide with no public text can acquire its cache key. This
+    // change alone is not a new guide and needs no UI notification.
+    if old.get("strategyGuide").is_none() && next.get("strategyGuide").is_none() {
+        return true;
+    }
+    let Some(notes) = guides::verified(next, &key) else {
+        return false;
+    };
+    notes == next["strategyGuide"]
+        && old.get("strategyGuide").is_none_or(|previous| {
+            old["strategyKey"] == key
+                && previous.as_object().is_some_and(|m| {
+                    m.iter().all(|(field, value)| {
+                        value
+                            .as_str()
+                            .is_some_and(|s| s.is_empty() || !strval(&notes[field]).is_empty())
                     })
                 })
         })
+}
+
+pub(crate) fn library_change<'a>(old: &V, db: &'a V) -> LibraryChange<'a> {
+    use LibraryChange::*;
+    let (before, after) = (list(&old["comps"]), list(&db["comps"]));
+    if before.is_empty()
+        || before.len() != after.len()
+        || !same_fields(old, db, &["comps", "updated", "asOf", "strategyRevision"])
+    {
+        return Replace;
+    }
+    let mut changes = Vec::new();
+    for (a, b) in before.iter().zip(after) {
+        if !known_check_times(a) || !known_check_times(b) {
+            return Replace;
+        }
+        if same_fields(a, b, &["strategySync"]) {
+            continue;
+        }
+        if !same_fields(a, b, &["strategySync", "strategyGuide", "strategyKey"])
+            || !compatible_guide(a, b, db)
+        {
+            return Replace;
+        }
+        if a["strategyGuide"] != b["strategyGuide"] {
+            changes.push(b);
+        }
+    }
+    if changes.is_empty() {
+        Checked
+    } else {
+        Guides(changes)
+    }
+}
+
+pub fn same_library(old: &V, db: &V) -> bool {
+    matches!(library_change(old, db), LibraryChange::Checked)
+}
+
+// Reader::Artwork depends on the season catalog, never on guide text, a
+// chosen strategy or changes in the order of the ranking.
+pub(crate) fn same_artwork(old: &V, db: &V) -> bool {
+    old["provider"] == PROVIDER
+        && [
+            "provider",
+            "set",
+            "version",
+            "catalogAsset",
+            "heroes",
+            "items",
+            "traits",
+            "hex",
+            "augments",
+        ]
+        .iter()
+        .all(|key| old[*key] == db[*key])
 }
 
 pub fn sync_summary(db: &V, same: bool) -> String {
@@ -397,6 +484,68 @@ mod tests {
     }
 
     #[test]
+    fn guide_notifications_preserve_the_editor_only_with_the_same_game_data() {
+        use LibraryChange::*;
+        let first = json!({"provider":PROVIDER,"set":19,"version":"19.2d","asOf":400,
+            "updated":"a","catalogAsset":"catalog","heroes":[{"id":"12"}],
+            "comps":[{"kind":"guide","compId":"441","name":"剑士","gameCode":"A",
+                "heroes":[{"heroId":"12","isCarry":true},{"heroId":"19"}],
+                "conditions":[],"steps":[]},{"kind":"roster","compId":"456"}]});
+        let mut empty = first.clone();
+        let key = guides::key(19, "19.2d", &first["comps"][0]).unwrap();
+        empty["comps"][0]["strategyKey"] = json!(key);
+        empty["comps"][0]["strategySync"] = json!({"failed":5});
+        assert_eq!(library_change(&first, &empty), Checked);
+        let mut next = empty.clone();
+        next["updated"] = json!("b");
+        next["comps"][0]["strategyGuide"] =
+            json!({"core":"双主力输出","open":"","early":"","mid":"","late":"八级搜牌"});
+        next["comps"][0]["strategySync"] = json!({"checked":11,"detail":10});
+        assert_eq!(
+            library_change(&first, &next),
+            Guides(vec![&next["comps"][0]])
+        );
+        assert_eq!(
+            library_change(&empty, &next),
+            Guides(vec![&next["comps"][0]])
+        );
+        assert!(same_artwork(&first, &next));
+        assert_eq!(library_change(&next, &first), Replace);
+        assert!(!same_artwork(&V::Null, &first));
+        let mut edited = next.clone();
+        edited["comps"][0]["strategyGuide"]["mid"] = json!("六级稳住前排");
+        assert_eq!(
+            library_change(&next, &edited),
+            Guides(vec![&edited["comps"][0]])
+        );
+        for (path, value) in [
+            ("/comps/0/strategyGuide/core", json!("")),
+            (
+                "/comps/0/strategyGuide/mid",
+                json!("https://example.invalid"),
+            ),
+            ("/comps/0/strategySync/detail", json!(1)),
+            ("/comps/0/strategyKey", json!("unverified")),
+            ("/comps/0/gameCode", json!("B")),
+            ("/comps/0/conditions", json!([{"type":"hex","value":"1"}])),
+            ("/comps/0/heroes/1/heroId", json!("20")),
+            ("/comps/1/compId", json!("other")),
+            ("/catalogAsset", json!("other")),
+            ("/version", json!("19.2e")),
+            ("/heroes/0/id", json!("11")),
+        ] {
+            let mut other = edited.clone();
+            *other.pointer_mut(path).unwrap() = value;
+            assert_eq!(library_change(&next, &other), Replace, "{path}");
+            assert_eq!(
+                same_artwork(&next, &other),
+                path.starts_with("/comps"),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn check_inputs() {
         assert!(is_icon("19-h2563.png"));
         assert!(!is_icon("../19-h2563.png"));
@@ -429,7 +578,17 @@ mod tests {
     fn online() -> Result<()> {
         let dir = Path::new("../.work/datatft-test");
         let old = load(dir).unwrap_or(V::Null);
-        let next = sync(dir, &old, |s| println!("{s}"))?;
+        let start = std::time::Instant::now();
+        let next = sync(
+            dir,
+            &old,
+            |s| println!("{s}"),
+            |db| {
+                assert!(valid(db));
+                println!("阵容可用 · {:?}", start.elapsed());
+            },
+        )?;
+        println!("攻略同步完成 · {:?}", start.elapsed());
         println!("{}", sync_summary(&next, same_library(&old, &next)));
         ensure!(load(dir).is_some() && next["provider"] == PROVIDER);
         println!(

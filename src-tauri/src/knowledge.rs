@@ -99,51 +99,22 @@ fn guide_entry(lib: &V, c: &V) -> Option<(String, String)> {
     (!body.is_empty()).then(|| (format!("{} · {GUIDE_SOURCE}", s(&c["name"])), body))
 }
 
-// library.json and the SQLite transaction are independent. A crash or an
-// offline cache recovery can change the text without changing the patch.
-// Compare the small public group exactly. No timestamps, private notes or
-// network requests participate in this check.
-fn guides_match(db: &Connection, lib: &V) -> Result<bool> {
-    let mut q = db.prepare(
-        "SELECT comp,heading,body,url FROM facts WHERE version=?1 AND kind=?2 ORDER BY rowid",
-    )?;
-    let mut existing = q.query(params![s(&lib["version"]), GUIDE_SOURCE])?;
-    for c in list(&lib["comps"]) {
-        let Some((title, body)) = guide_entry(lib, c) else {
-            continue;
-        };
-        let Some(row) = existing.next()? else {
-            return Ok(false);
-        };
-        let id = s(&c["compId"]);
-        if row.get_ref(0)?.as_str()? != id
-            || row.get_ref(1)?.as_str()? != title
-            || row.get_ref(2)?.as_str()? != body
-            || row.get_ref(3)?.as_str()? != crate::data::comp_url(id)
-        {
-            return Ok(false);
-        }
-    }
-    Ok(existing.next()?.is_none())
+struct Fact {
+    comp: String,
+    kind: &'static str,
+    title: String,
+    body: String,
+    url: String,
+    // Fixed source dates are content. Local refresh dates are not.
+    published: Option<&'static str>,
 }
 
-pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
+// Generate the public rows once at startup or after a library change. A
+// same-patch refresh can change the sample, roles or equipment without
+// changing any guide. Live lookups never walk the library.
+fn facts(lib: &V) -> Result<Vec<Fact>> {
     let set = lib["set"].as_u64().context("无赛季")?;
     let v = s(&lib["version"]);
-    let mut db = open(dir)?;
-    let tx = db.transaction()?;
-    const ADD: &str = "INSERT INTO facts VALUES(?1,?2,?3,?4,?5,?6,?7)";
-    let insert = |id: &str,
-                  kind: &str,
-                  title: &str,
-                  body: &str,
-                  url: &str,
-                  stamp: &str|
-     -> rusqlite::Result<usize> {
-        tx.prepare_cached(ADD)?
-            .execute(params![v, id, kind, title, body, url, stamp])
-    };
-    let date = s(&lib["updated"]).get(..10).unwrap_or("");
     ensure!(
         !v.is_empty()
             && list(&lib["comps"])
@@ -151,12 +122,22 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
                 .any(|c| valid_comp_id(s(&c["compId"]))),
         "缺少有效的阵容资料"
     );
-    tx.execute("DELETE FROM facts", [])?;
+    let mut rows = Vec::new();
+    let mut insert = |id: &str, kind, title: &str, body: &str, url: &str, published| {
+        rows.push(Fact {
+            comp: id.to_owned(),
+            kind,
+            title: title.to_owned(),
+            body: body.to_owned(),
+            url: url.to_owned(),
+            published,
+        });
+    };
     for &(key, title, body) in strategy::RULES {
-        insert(key, strategy::SOURCE, title, body, "", "")?;
+        insert(key, strategy::SOURCE, title, body, "", Some(""));
     }
     for g in guides::GUIDES.iter().filter(|g| g.units.is_empty()) {
-        insert("", guides::SOURCE, &g.title(), g.note, g.url, g.date)?;
+        insert("", guides::SOURCE, &g.title(), g.note, g.url, Some(g.date));
     }
     for c in list(&lib["comps"]) {
         let id = s(&c["compId"]);
@@ -202,10 +183,10 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
             name,
             &format!("{}。", lines.join("。")),
             &url,
-            date,
-        )?;
+            None,
+        );
         if let Some((title, body)) = guide_entry(lib, c) {
-            insert(id, GUIDE_SOURCE, &title, &body, &url, date)?;
+            insert(id, GUIDE_SOURCE, &title, &body, &url, None);
         }
         if let Some(note) = routes::plan(lib, c) {
             insert(
@@ -214,8 +195,8 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
                 &format!("{name} · 阵容运营"),
                 &note,
                 &url,
-                date,
-            )?;
+                None,
+            );
         }
         if let Some(note) = transition(lib, c) {
             insert(
@@ -224,8 +205,8 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
                 &format!("{name} · 过渡与留牌"),
                 &note,
                 &url,
-                date,
-            )?;
+                None,
+            );
         }
         for stage in list(&c["steps"]) {
             let level = stage["peopleNum"].as_u64().unwrap_or(0);
@@ -254,8 +235,8 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
                                 .unwrap_or_default()
                         ),
                         &url,
-                        date,
-                    )?;
+                        None,
+                    );
                 }
             }
         }
@@ -263,7 +244,7 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
             .iter()
             .filter(|g| !g.units.is_empty() && g.fits(lib, c))
         {
-            insert(id, guides::SOURCE, &g.title(), g.note, g.url, g.date)?;
+            insert(id, guides::SOURCE, &g.title(), g.note, g.url, Some(g.date));
         }
         if set == 19 && v == "19.2d" {
             let tip=match (name,main) {
@@ -279,8 +260,8 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
                     &format!("{name} · S19 开季参考"),
                     note,
                     STARTERS,
-                    "2026-12-07",
-                )?;
+                    Some("2026-12-07"),
+                );
             }
         }
     }
@@ -291,16 +272,16 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
             "S19 · 弈子解锁",
             "任务完成后，下次刷新商店会出现目标弈子。先留足买牌金币，未确认完成时避免盲搜。",
             SEASON,
-            "2026-12-03",
-        )?;
+            Some("2026-12-03"),
+        );
         insert(
             "",
             "赛季机制",
             "S19 · 棱彩任务",
             "通过对应强化开启任务，达成额外要求才能领取棱彩奖励。仅凑齐羁绊不等于完成任务。",
             SEASON,
-            "2026-12-03",
-        )?;
+            Some("2026-12-03"),
+        );
         for t in list(&lib["traits"]) {
             let rule = s(&t["rule"]);
             let tiers = s(&t["tiers"]);
@@ -317,8 +298,8 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
                     s(&t["name"]),
                     &text,
                     crate::data::DATABASE_URL,
-                    date,
-                )?;
+                    None,
+                );
             }
         }
     }
@@ -331,8 +312,8 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
                     "薇恩 · 解锁星级",
                     "7 级起，摇滚恶魔或花式射手的不同弈子合计 5 星。",
                     VAYNE,
-                    "19.2d",
-                )?;
+                    Some("19.2d"),
+                );
             }
             let body = if key == "heroes" {
                 format!(
@@ -363,30 +344,96 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
                 s(&item["name"]),
                 body.trim(),
                 crate::data::DATABASE_URL,
-                date,
-            )?;
+                None,
+            );
         }
     }
+    Ok(rows)
+}
+
+// library.json and SQLite commit separately. Compare the effective output,
+// including order and extra rows, even when both files advertise the same patch.
+fn matches(db: &Connection, version: &str, expected: &[Fact]) -> Result<bool> {
+    let revision: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if revision != REVISION {
+        return Ok(false);
+    }
+    let mut query =
+        db.prepare("SELECT version,comp,kind,heading,body,url,stamp FROM facts ORDER BY rowid")?;
+    let mut rows = query.query([])?;
+    for fact in expected {
+        let Some(row) = rows.next()? else {
+            return Ok(false);
+        };
+        for (i, text) in [
+            version,
+            &fact.comp,
+            fact.kind,
+            &fact.title,
+            &fact.body,
+            &fact.url,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if row.get_ref(i)?.as_str().ok() != Some(text) {
+                return Ok(false);
+            }
+        }
+        let Ok(date) = row.get_ref(6)?.as_str() else {
+            return Ok(false);
+        };
+        if fact.published.is_some_and(|published| date != published) {
+            return Ok(false);
+        }
+    }
+    Ok(rows.next()?.is_none())
+}
+
+fn refresh(dir: &Path, db: &mut Connection, lib: &V) -> Result<usize> {
+    let version = s(&lib["version"]);
+    let expected = facts(lib)?;
+    let count = expected.len();
+    if matches(db, version, &expected)? {
+        return Ok(count);
+    }
+    let date = s(&lib["updated"]).get(..10).unwrap_or("");
+    let tx = db.transaction()?;
+    tx.execute("DELETE FROM facts", [])?;
+    {
+        let mut add = tx.prepare("INSERT INTO facts VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
+        for fact in expected {
+            add.execute(params![
+                version,
+                fact.comp,
+                fact.kind,
+                fact.title,
+                fact.body,
+                fact.url,
+                fact.published.unwrap_or(date)
+            ])?;
+        }
+    }
+    ensure!(
+        tx.query_row("SELECT COUNT(*) FROM facts", [], |r| r.get::<_, usize>(0))? == count,
+        "知识库写入不完整"
+    );
     tx.pragma_update(None, "user_version", REVISION)?;
     tx.commit()?;
     retrieval::invalidate(dir);
     let _ = db.execute_batch("PRAGMA optimize;");
-    Ok(db.query_row("SELECT count(*) FROM facts", [], |r| r.get(0))?)
+    Ok(count)
 }
+
+#[cfg(test)]
+pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
+    refresh(dir, &mut open(dir)?, lib)
+}
+
 pub fn summary(dir: &Path, lib: &V) -> Result<V> {
     let version = s(&lib["version"]);
-    let db = open(dir)?;
-    let count = db.query_row(
-        "SELECT count(1) FROM facts WHERE version=?1",
-        [version],
-        |r| r.get::<_, usize>(0),
-    )?;
-    let revision: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let count = if count == 0 || revision != REVISION || !guides_match(&db, lib)? {
-        sync(dir, lib)?
-    } else {
-        count
-    };
+    let mut db = open(dir)?;
+    let count = refresh(dir, &mut db, lib)?;
     let mut stmt=db.prepare("SELECT comp,kind,heading,body,url,stamp FROM facts WHERE version=?1 AND kind IN ('DataTFT','本地推算','社区攻略','教练策略','阵容运营','运营参考') ORDER BY CASE kind WHEN '社区攻略' THEN 2 WHEN '本地推算' THEN 3 WHEN '教练策略' THEN 5 ELSE 4 END, rowid")?;
     let mut records = vec![];
     for row in stmt.query_map([version],|r|Ok(json!({"id":r.get::<_,String>(0)?,"source":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"body":r.get::<_,String>(3)?,"url":r.get::<_,String>(4)?,"date":r.get::<_,String>(5)?})))?{records.push(row?);}
@@ -534,6 +581,99 @@ fn verified_guides_are_searchable_without_leaking_into_live_routes() -> Result<(
     assert!(!search(dir, "19.2d", "攒钱观察同行")?
         .to_string()
         .contains(GUIDE_SOURCE));
+    Ok(())
+}
+
+#[test]
+fn same_patch_snapshot_rechecks_facts_without_rewriting_for_timestamps() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let mut lib = json!({
+        "set":19,"version":"19.2d","updated":"2027-01-02","provider":"datatft",
+        "heroes":[{"id":"101","name":"主力"},{"id":"102","name":"前排"}],
+        "items":[{"id":"201","name":"旧装备"},{"id":"202","name":"新装备"}],
+        "comps":[{"compId":"71","name":"同名阵容","kind":"guide",
+            "heroes":[{"heroId":"101","heroName":"主力","isCarry":true},{"heroId":"102","heroName":"前排"}],
+            "sampleCount":10,"top4Rate":44.5,"equips":[{"heroId":"101","equipId":"201"}],
+            "strategyGuide":{"core":"优先留前排"}}]
+    });
+    crate::data::test_stamp_guide(&mut lib, 0);
+    let initial = summary(dir, &lib)?;
+    let db = open(dir)?;
+    // Fail on writes so that equality cannot accidentally hide a needless rebuild.
+    db.execute_batch(
+        "CREATE TRIGGER keep_facts BEFORE DELETE ON facts
+                      BEGIN SELECT RAISE(ABORT, 'unexpected rewrite'); END;",
+    )?;
+    lib["updated"] = json!("2027-01-03");
+    lib["asOf"] = json!(12345);
+    lib["strategyRevision"] = json!(12345);
+    lib["comps"][0]["strategySync"] = json!({"checked":12345});
+    assert_eq!(summary(dir, &lib)?, initial);
+    db.execute_batch("DROP TRIGGER keep_facts")?;
+    let current =
+        || -> Result<String> { Ok(s(&for_comp(dir, "19.2d", "71")?[0]["body"]).to_owned()) };
+    assert!(current()?.contains("旧装备"));
+    let old = search(dir, "19.2d", "旧装备")?;
+    assert!(list(&old).iter().any(|r| r["id"] == "71"));
+    // The rankings and composition ID can be unchanged while only a public
+    // sample or the carry's recommended item changes.
+    lib["comps"][0]["sampleCount"] = json!(11);
+    assert_eq!(summary(dir, &lib)?["count"], initial["count"]);
+    assert!(current()?.contains("统计样本 11 局"));
+    lib["comps"][0]["top4Rate"] = json!(50.25);
+    summary(dir, &lib)?;
+    assert!(current()?.contains("前四率 50.25%"));
+    lib["comps"][0]["equips"][0]["equipId"] = json!("202");
+    summary(dir, &lib)?;
+    assert!(current()?.contains("新装备") && !current()?.contains("旧装备"));
+    assert!(list(&search(dir, "19.2d", "新装备")?).iter().any(|r| {
+        r["id"] == "71" && r["source"] == "DataTFT" && s(&r["body"]).contains("新装备")
+    }));
+    assert_eq!(
+        browse(dir, "19.2d", GUIDE_SOURCE, 0)?[0]["body"],
+        "核心思路　优先留前排"
+    );
+    Ok(())
+}
+
+#[test]
+fn interrupted_or_incomplete_knowledge_refresh_is_repaired_on_reopen() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let mut lib = json!({"set":19,"version":"19.2d","updated":"2027-01-02",
+        "heroes":[{"id":"101","name":"主力","price":3}],
+        "comps":[{"compId":"71","name":"旧名称","heroes":[{"heroId":"101","heroName":"主力","isCarry":true}]}]});
+    let initial = summary(dir, &lib)?;
+    let db = open(dir)?;
+    // Simulate a crash after library.json was replaced but before the new
+    // transaction finished. The last complete index must still be readable.
+    lib["comps"][0]["name"] = json!("新名称");
+    for action in ["RAISE(ABORT, 'interrupted')", "RAISE(IGNORE)"] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER interrupt BEFORE INSERT ON facts WHEN NEW.kind='弈子'
+                          BEGIN SELECT {action}; END;"
+        ))?;
+        assert!(summary(dir, &lib).is_err());
+        assert_eq!(for_comp(dir, "19.2d", "71")?[0]["title"], "旧名称");
+        db.execute_batch("DROP TRIGGER interrupt")?;
+    }
+    let expected = summary(dir, &lib)?;
+    assert_eq!(initial["count"], expected["count"]);
+    assert_eq!(for_comp(dir, "19.2d", "71")?[0]["title"], "新名称");
+    for sql in [
+        "UPDATE facts SET body='错误内容' WHERE kind='弈子'",
+        "UPDATE facts SET stamp=NULL WHERE kind='弈子'",
+        "DELETE FROM facts WHERE kind='弈子'",
+        "INSERT INTO facts SELECT * FROM facts WHERE kind='弈子'",
+        "UPDATE facts SET stamp='过期' WHERE kind='运营参考'",
+    ] {
+        db.execute_batch(sql)?;
+        assert_eq!(summary(dir, &lib)?, expected, "{sql}");
+        let rows = browse(dir, "19.2d", "弈子", 0)?;
+        assert_eq!(list(&rows).len(), 1);
+        assert!(s(&rows[0]["body"]).contains("3 费"));
+    }
     Ok(())
 }
 

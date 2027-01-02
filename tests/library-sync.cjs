@@ -190,3 +190,60 @@ missing.strategyRosterConflict=true;
 sync.loadDiagram('41',true);
 assert.equal(calls.length,previousCalls+1);
 console.log('PASS • 设置页同步进度、图标独立补齐、攻略站位互斥、首次失败、手动重试、访问限制和缓存保留');
+
+// A partial delivery may arrive during an active sync with a library, a
+// pending diagram, or a personal editor sharing the same live object graph.
+const guide=id=>({kind:'guide',compId:id,name:'攻略'+id,gameCode:'分享'+id,conditions:[],
+  heroes:[{heroId:'1',isCarry:true,position:'4,3'},{heroId:'2',isCarry:false,position:'1,6'}],
+  steps:[{peopleNum:6,builds:[{sampleCount:25}]}],strategyKey:'a'.repeat(64),
+  strategyGuide:{core:'主力后排',mid:'先留对子'},strategySync:{detail:11,checked:100}});
+const one=guide('71'),two=guide('72'),three=guide('73');
+delete one.strategyGuide;delete one.strategyKey;
+active.comps=[one,two,three];
+const heroes=one.heroes,steps=one.steps,teams=active.comps,prior=structuredClone(active);
+const delta=c=>({...structuredClone(c),strategyKey:'a'.repeat(64),strategyGuide:{core:'主力后排',mid:'留前排对子',late:'补控制'},
+  strategySync:{checked:111,detail:12,source:1000}});
+const patch={...checked,updated:'2027-01-01T12:01:03+08:00',asOf:43,baseUpdated:active.updated,changes:[delta(one),delta(two)]};
+const clone=structuredClone(patch);
+const before=dataRenders;
+sync.progress('正在补齐攻略 2 / 32');
+sync.artwork(icons);
+for(const bad of [{provider:'other'},{set:20},{version:'19.3'},{catalogAsset:'x'},{baseUpdated:null},
+  {baseUpdated:patch.updated},{updated:'2026-12-01T12:00:00+08:00'},{asOf:39},{asOf:'43'},{updated:'invalid'},
+  {changes:null},{changes:[]},{changes:[delta(one),delta(one)]},{changes:[{...delta(one),compId:'unknown'}]},
+  {changes:[{...two,strategySync:{checked:555,detail:12}}]}]){
+  assert.equal(sync.guides({...patch,...bad}),null);
+  assert.deepEqual(active,prior);
+}
+for(const bad of [{kind:'roster'},{archive:{}},{name:'换名'},{gameCode:'别的阵容'},{strategyKey:'f'.repeat(64)},
+  {strategyGuide:{core:'新正文'}},{strategyGuide:{core:'新正文',mid:'保留',unknown:'错误字段'}},
+  {strategyGuide:{core:'新正文',mid:'保留',late:42}},{strategySync:{detail:10}},
+  {strategySync:{detail:12,unknown:1}},{strategySync:{detail:'12'}},{strategySync:null},
+  {strategySync:{detail:12,checked:-6}},{conditions:[{value:'1',type:'hex'}]},
+  {steps:[{peopleNum:6,builds:[{sampleCount:0}]}]},
+  {heroes:two.heroes.map(h=>({...h,position:'2,1'}))},{heroes:[...two.heroes].reverse()}]){
+  assert.equal(sync.guides({...patch,changes:[delta(one),{...delta(two),...bad}]}),null);
+  assert.deepEqual(active,prior,'a bad second row cannot leak the first edit');
+}
+assert.equal(dataRenders,before);
+const changed=sync.guides(patch);
+assert.deepEqual(changed,[one,two]);
+assert.equal(active.comps,teams);
+assert.equal(active.comps[0],one);
+assert.equal(one.heroes,heroes);
+assert.equal(one.steps,steps);
+assert.equal(two.strategyGuide.mid,'留前排对子');
+assert.deepEqual(three,prior.comps[2]);
+assert.equal(active.updated,patch.updated);
+assert.equal(active.asOf,patch.asOf);
+assert.equal(dataRenders,before+1);
+assert.equal(settings['aria-busy'],'true');
+assert.equal($('#syncProgress').textContent,'正在补齐攻略 2 / 32');
+assert.equal($('#diagramStatus').textContent,'正在补齐攻略 2 / 32');
+assert.equal(sync.guides(clone),null,'a previous batch cannot roll back the library');
+assert.equal(dataRenders,before+1);
+sync.progress('');
+assert.equal($('#syncProgress').textContent,icons.detail);
+assert.equal(settings['aria-busy'],'false');
+assert.ok(!diagram.disabled&&!settings.disabled);
+console.log('PASS • 攻略批次先全量核对再落地，保留阵容引用、同步步骤、图标和手动补载状态');

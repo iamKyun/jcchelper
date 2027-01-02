@@ -68,6 +68,8 @@ rustc --version
 
 运行 `node tests/season-book.cjs` 检查正文排版、阶段高亮、赛季隔离和只读权限。`cargo test --release --locked --manifest-path src-tauri/Cargo.toml -- data:: knowledge:: coach::tests::datatft` 覆盖名单变化、缺段、来源、旧缓存和动作限制。
 
+运行 `node tests/library-sync.cjs`、`node tests/guide-review.cjs` 核对首批阵容可用后再补正文。确认过期批次整批丢弃，当前阶段的文字变化会撤回失效标记，阅读位置与待采纳的构筑保留。`data::datatft::tests::cached_catalog` 还会模拟在攻略加载前退出，再打开时能读取榜单并继续补缺。
+
 有完整联网测试库时，下面的验证会逐套对照实战工具 `read_state` 和 `plan_rounds`，另查未选专属强化的情形。只读测试目录，无需模型接口。
 
 ```powershell
