@@ -47,6 +47,12 @@ pub(super) fn title(
         h: d - t + 1,
         pc_width: rail.map(|_| b.width),
     };
+    // The legacy crop spans both the name and a little of the portrait.
+    // Without four verified gutters, a glow above the label can join the
+    // strokes and turn two characters into a different, confident name.
+    if pc && rail.is_none() && (1280..=1920).contains(&b.width) && rect.h * 100 > b.width {
+        return None;
+    }
     let small_pc = b.width <= 1366 && square_pc_title(rect);
     ((n >= 40 && r - l >= 10) || small_pc).then_some(rect)
 }
@@ -152,6 +158,67 @@ fn confirmed_title(net: &mut Session, b: &Pixels, rect: Rect, r: &Roster) -> Opt
     (second == id).then_some(id)
 }
 
+// Around 1080p, mapping a dense 14–17 px name to the ordinary 24 px
+// input can merge two adjacent strokes. Retry compact names at the
+// upper end of the trained 23–26 px range. Keep a single glyph at 24 px.
+fn dense_size(rect: Rect) -> Option<(usize, usize)> {
+    let width @ 1280..=1920 = rect.pc_width? else {
+        return None;
+    };
+    if !(14..=17).contains(&rect.h) || !(width * 67..=width * 95).contains(&(rect.h * 10000)) {
+        return None;
+    }
+    let h = if square_pc_title(rect) {
+        24
+    } else if (rect.h * 17..=rect.h * 44).contains(&(rect.w * 10)) {
+        26
+    } else {
+        return None;
+    };
+    Some(((rect.w * h + rect.h / 2) / rect.h, h))
+}
+
+fn dense_title(net: &mut Session, b: &Pixels, rect: Rect, r: &Roster) -> Option<String> {
+    let (w, h) = dense_size(rect)?;
+    // Gold foil is bright even between strokes. Use the upper contrast
+    // cutoff from the training masks, only for a complete single glyph.
+    let cutoff = if backdrop(b, rect).1 {
+        if !square_pc_title(rect) {
+            return None;
+        }
+        200
+    } else {
+        175
+    };
+    let ink = image::GrayImage::from_fn(rect.w as u32, rect.h as u32, |x, y| {
+        image::Luma([rgb(b, rect.x + x as usize, rect.y + y as usize)[1]])
+    });
+    let read = |net: &mut Session, sample: &dyn Fn(usize, usize) -> u8| {
+        let mut input = vec![0.0f32; 32 * 128];
+        for y in 0..h {
+            for x in 0..w {
+                if sample(x, y) >= cutoff {
+                    input[(y + 4) * 128 + x + 4] = 1.;
+                }
+            }
+        }
+        classify_name(net, rect, r, input).ok()
+    };
+    // Threshold the original pixels first, then require a separate cubic
+    // reconstruction to agree. Both use the ordinary confidence and fit.
+    let first = read(net, &|x, y| {
+        ink.get_pixel((x * rect.w / w) as u32, (y * rect.h / h) as u32)[0]
+    })?;
+    let smooth = image::imageops::resize(
+        &ink,
+        w as u32,
+        h as u32,
+        image::imageops::FilterType::CatmullRom,
+    );
+    let second = read(net, &|x, y| smooth.get_pixel(x as u32, y as u32)[0])?;
+    (first == second).then_some(first)
+}
+
 // A shimmer can erase the top row of a tiny gold title. Its aspect ratio
 // alone can then turn a three-character name into a four-character one.
 // Check the client-relative advance only on measured small PC cards with
@@ -168,6 +235,88 @@ fn fits_title(rect: Rect, label: &str) -> bool {
         return true;
     }
     (width * count * 69..=width * count * 94).contains(&(rect.w * 10000))
+}
+
+#[cfg(test)]
+#[test]
+fn pc_fallback_abstains_when_glare_joins_the_portrait_to_the_name() {
+    fn band(bytes: &[u8], width: usize) -> Pixels<'_> {
+        Pixels {
+            data: bytes,
+            width,
+            height: bytes.len() / (width * 4),
+            stride: width * 4,
+            bgra: false,
+        }
+    }
+    for (width, height, text_height) in [(1280, 195, 10), (1920, 292, 15)] {
+        let stride = width * 4;
+        let mut data = vec![0u8; stride * height];
+        let (x, y, _, _) = shop::name_region(true, None, 3, true).bounds(&band(&data, width));
+        let x = x + width / 100;
+        let y = y + text_height;
+        for v in y..y + text_height {
+            for u in x..x + 2 * text_height {
+                data[v * stride + u * 4..][..3].fill(234);
+            }
+        }
+        assert_eq!(
+            title(&band(&data, width), true, None, 3, true).unwrap().h,
+            text_height
+        );
+        data[(y - text_height / 2) * stride + x * 4..][..3].fill(220);
+        assert!(title(&band(&data, width), true, None, 3, true).is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dense_resample_needs_a_full_pc_label_in_the_measured_size_range() {
+    let rect = Rect {
+        x: 9,
+        y: 5,
+        w: 46,
+        h: 16,
+        pc_width: Some(1920),
+    };
+    assert_eq!(dense_size(rect), Some((75, 26)));
+    assert_eq!(dense_size(Rect { w: 16, ..rect }), Some((24, 24)));
+    assert_eq!(
+        dense_size(Rect {
+            w: 30,
+            h: 15,
+            ..rect
+        }),
+        Some((52, 26))
+    );
+    for invalid in [
+        Rect {
+            pc_width: None,
+            ..rect
+        },
+        Rect {
+            pc_width: Some(1280),
+            ..rect
+        },
+        Rect {
+            pc_width: Some(2560),
+            ..rect
+        },
+        Rect { w: 20, ..rect },
+        Rect { h: 0, ..rect },
+        Rect { h: 9, ..rect },
+        Rect { h: 21, ..rect },
+        Rect { w: 81, ..rect },
+    ] {
+        assert_eq!(dense_size(invalid), None);
+    }
+    for h in 14..=17 {
+        for w in 1..=128 {
+            if let Some((sx, sy)) = dense_size(Rect { w, h, ..rect }) {
+                assert!(sx <= 120 && sy + 4 <= 32);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -372,10 +521,13 @@ impl super::Local {
         let Some(rect) = stroke_box(b, area) else {
             return false;
         };
-        // The ordinary path already tested the unmodified mask. Only a
-        // single glyph can gain new evidence from an extra panel sample.
+        // Multi-character crops must agree on both bounds. A single
+        // glyph on a bright gold plate may have isolated sparkles around
+        // the compact strokes; stroke_box already rejects a second word.
         let reread = original != Some(rect) || square_pc_title(rect);
-        if !reread && rect.w < rect.h * 5 {
+        let dense = dense_size(rect).is_some()
+            && (original == Some(rect) || (square_pc_title(rect) && backdrop(b, rect).1));
+        if !reread && !dense && rect.w < rect.h * 5 {
             return false;
         }
         let Some(price) = self.palette.beside_title(b, area, rect.x + rect.w) else {
@@ -387,6 +539,9 @@ impl super::Local {
             None
         };
         let candidate = candidate.or_else(|| {
+            if dense && self.palette.read(b, rail, slot, band) == Some(price) {
+                return dense_title(net, b, rect, roster);
+            }
             // A faint stroke can shrink a long name by one scanline. Both
             // masks and the original absolute character width must agree.
             if rect.w < rect.h * 5 || rect.y == 0 {
