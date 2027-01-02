@@ -3,10 +3,11 @@
 // Nothing enters local storage, the live coach or the editor during recognition.
 const Poster=(()=>{
   let serial=Date.now(),generation=0,original='',current='',pending=null,confirm=null;
-  let mode='local',results={},selecting=false,selection=null,drag=null,zoom=false,loading=false,saving=false;
+  let mode='local',results={},regions=[],reviewed=null,selecting=false,selection=null,drag=null,zoom=false,loading=false,saving=false;
   const dialog=()=>$('#posterDialog'),picture=()=>$('#posterImage');
   const draft=()=>results[mode];
   const ready=()=>dialog().open&&!!current&&!pending&&!loading&&!selecting&&!saving;
+  const canSave=()=>ready()&&!!draft()&&!confirm&&(!draft().incomplete||reviewed===draft());
   const profile=()=>{
     const {profileId,base,model}=Coach.posterProfile();
     if(profileId&&model&&base)return {profileId,base,model};
@@ -35,20 +36,42 @@ const Poster=(()=>{
     $('#posterConsent').hidden=!confirm;
     $('#posterAI').setAttribute('aria-expanded',!!confirm);
     $('#posterAI').disabled=!ready();
-    $('#posterEdit').disabled=$('#posterSave').disabled=!draft()||!ready()||!!confirm;
+    $('#posterEdit').disabled=!draft()||!ready()||!!confirm;
+    $('#posterSave').disabled=!canSave();
     $('#posterWork').inert=$('#posterFoot').inert=$('#posterClose').disabled=saving;
     $('#posterStop').hidden=!pending;
-    $('#posterRetry').hidden=!!results.local||busy||selecting||!!confirm;
+    $('#posterRetry').hidden=!!results.local||!!regions.length||busy||selecting||!!confirm;
     for(const [suffix,kind] of [['AI','ai'],['Local','local']]){
       const button=$('#posterView'+suffix);
-      button.hidden=!results[kind];
+      button.hidden=!results[kind]&&!(kind==='local'&&regions.length);
       button.setAttribute('aria-pressed',kind===mode);
     }
     $('#posterPreview').setAttribute('aria-busy',busy);
+    for(const button of $('#posterPreview').querySelectorAll('[data-poster-region],[data-poster-correct],#posterReviewed')){
+      button.disabled=!ready()||!!confirm;
+    }
   }
-  function boardMarkup(b){
+  function showRegions(el){
+    el.innerHTML='<h3>选择成型棋盘</h3><p class="posterRegionHint">点一张棋盘单独识别，过渡和解锁参考不会合并进来。也可以手动框选。</p>'+
+      '<div class="posterRegions">'+regions.map((_,i)=>'<button type="button" data-poster-region="'+i+'">'+
+        '<canvas aria-hidden="true"></canvas><span>棋盘 '+(i+1)+'</span></button>').join('')+'</div>';
+    el.querySelectorAll('canvas').forEach((canvas,i)=>{
+      const box=regions[i];
+      canvas.width=Math.min(520,box[2]);canvas.height=Math.round(canvas.width*box[3]/box[2]);
+      const ctx=canvas.getContext('2d');
+      ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(picture(),...box,0,0,canvas.width,canvas.height);
+    });
+    el.scrollTop=0;
+    sync();
+  }
+  function boardMarkup(b,holes){
     const rows=[1,2,3,4].map(row=>'<div>'+[1,2,3,4,5,6,7].map(col=>{
       const s=Formation.at(b,row,col);
+      if(!s&&holes.some(([r,c])=>r===row&&c===col)){
+        const label='第 '+row+' 行第 '+col+' 列待核对';
+        return '<i class="posterHole" title="'+label+'" role="img" aria-label="'+label+'"><span>?</span></i>';
+      }
       if(!s)return '<i></i>';
       const label=s.name+' · 第 '+row+' 行第 '+col+' 列'+(s.stars?' · '+s.stars+' 星':'')+(b.carry===s.id?' · 主 C':'');
       return '<div title="'+esc(label)+'" aria-label="'+esc(label)+'" style="--price:'+accent[heroes[s.id].price]+'">'+
@@ -62,11 +85,24 @@ const Poster=(()=>{
       '<div class="posterNames">'+b.slots.map(s=>esc(s.name)).join('、')+'</div>'+
       (equipped?'<div class="posterGear">'+equipped+'</div>':'');
   }
+  function corrections(d){
+    const cells=PosterDraft.positions(d);
+    if(!cells.length)return '';
+    const board=d.boards[2],cards=db.heroes.slice().sort((a,b)=>a.price-b.price||a.name.localeCompare(b.name,'zh-CN'));
+    return '<div class="posterCorrections">'+cells.map(([r,c],index)=>{
+      const current=Formation.at(board,r,c)?.id;
+      const options=cards.filter(h=>current===h.id||!Formation.piece(board,h.id)).map(h=>
+        '<option value="'+esc(h.id)+'"'+(current===h.id?' selected':'')+'>'+esc((h.price?h.price+' 费 · ':'')+h.name)+'</option>').join('');
+      return '<label>第 '+r+' 行第 '+c+' 列<select data-poster-correct="'+index+'">'+
+        '<option value="">留空</option>'+options+'</select></label>';
+    }).join('')+'</div>';
+  }
   function preview(stage=2){
     sync();
     const el=$('#posterPreview'),d=draft();
     if(!d){
       const busy=pending||loading;
+      if(!busy&&regions.length)return showRegions(el);
       el.innerHTML='<div class="posterEmpty">'+icon(busy?'timer':'board')+'<strong>'+
         (busy?(pending?.kind==='ai'?'AI 正在识别':'正在本机找棋盘'):'等待可核对的棋盘')+'</strong><p>'+
         (busy?'正在核对本季弈子和装备归属。':'可以框选完整棋盘，或用支持图片的模型识别复杂排版。')+'</p></div>';
@@ -78,8 +114,13 @@ const Poster=(()=>{
     const lineups=[...d.lineups,...d.extras];
     const more=lineups.length?'<details><summary>分人口名单 · '+lineups.map(row=>row.level).join(' / ')+' 级</summary><p>'+esc(d.notes)+'</p><small>仅写入备注，成型名单不变。</small></details>':'';
     const next=stage===2&&d.additions.length?'<p class="posterNext">图中备选 · '+esc(d.additions.join('，'))+'</p>':'';
-    const warnings=d.warnings.map(w=>'<p class="posterWarn">'+esc(w)+'</p>').join('');
-    el.innerHTML='<h3>'+esc(d.title)+'</h3>'+warnings+tabs+boardMarkup(b)+next+more;
+    const fixed=PosterDraft.positions(d).length>d.unconfirmed.length;
+    const warnings=d.warnings.map(w=>'<p class="posterWarn">'+(fixed?'识别时　':'')+esc(w)+'</p>').join('');
+    const review=d.incomplete?'<label class="posterReview"><input id="posterReviewed" type="checkbox"'+(reviewed===d?' checked':'')+'>'+
+      '已核对成型名单，保存这 '+d.boards[2].population+' 人'+(d.unconfirmed.length?'，其余格子留空':'')+'</label>':'';
+    el.innerHTML='<h3>'+esc(d.title)+'</h3>'+warnings+tabs+boardMarkup(b,stage===2?d.unconfirmed:[])+
+      (stage===2?corrections(d):'')+review+next+more;
+    sync();
     el.scrollTop=0;
   }
   function stop(){
@@ -93,7 +134,7 @@ const Poster=(()=>{
   function reset(){
     generation++;
     stop();
-    results={};mode='local';selection=drag=null;loading=selecting=zoom=false;
+    results={};regions=[];reviewed=null;mode='local';selection=drag=null;loading=selecting=zoom=false;
     current=original='';saving=false;
     picture().removeAttribute('src');$('#posterFile').value='';
     $('#posterPreview').replaceChildren();$('#posterBox').hidden=true;
@@ -183,7 +224,7 @@ const Poster=(()=>{
       if(!active())return;
       if(!keepOriginal)original=data;
       current=data;zoom=false;
-      results={};mode='local';
+      results={};regions=[];reviewed=null;mode='local';
       picture().hidden=false;picture().src=data;
       loading=false;sync();size();
       $('#posterViewport').scrollTo(0,0);
@@ -243,7 +284,7 @@ const Poster=(()=>{
       stop();
       const same=(a,b)=>a.length===b.length&&a.every((entry,i)=>entry.id===b[i].id&&entry.name===b[i].name);
       const changed=!same(db.heroes,data.heroes)||!same(db.items,data.items);
-      if(changed){results={};mode='local';}
+      if(changed){results={};regions=[];reviewed=null;mode='local';}
       if(changed||kind||consenting){
         if(kind==='ai'||consenting)status('资料已同步，使用 AI 识图前请重新确认。');
         else if(changed)status('名录已更新，已保留图片。请重新核对。');
@@ -266,6 +307,12 @@ const Poster=(()=>{
     if(data.set!==db.set||data.version!==db.version){close();return true;}
     try{
       if(data.error)throw new Error(data.error);
+      if(kind==='local'&&data.result?.regions){
+        regions=PosterPhoto.regions(picture(),data.result);
+        delete results.local;mode='local';reviewed=null;
+        status('本机找到 '+regions.length+' 张棋盘，选择后只识别对应范围。');
+        preview();return true;
+      }
       results[kind]=PosterDraft.read(data.result,db);mode=kind;
       status('保存为新的自定义阵容，不会替换同名阵容或改动本局目标。');
     }catch(e){
@@ -305,17 +352,35 @@ const Poster=(()=>{
     $('#posterNo').onclick=()=>{confirm=null;sync();$('#posterAI').focus();};
     $('#posterYes').onclick=()=>{if(confirm)run(confirm);};
     $('#posterRetry').onclick=()=>run();
+    $('#posterPreview').onchange=e=>{
+      if(!ready()||confirm||!draft()?.incomplete)return;
+      if(e.target.id==='posterReviewed'){
+        reviewed=e.target.checked?draft():null;sync();return;
+      }
+      if(e.target.dataset.posterCorrect===undefined)return;
+      const index=Number(e.target.dataset.posterCorrect),top=$('#posterPreview').scrollTop;
+      try{
+        results[mode]=PosterDraft.correct(draft(),index,e.target.value,db);
+        reviewed=null;status('站位已调整。手动补入的弈子可在「继续编辑」中设置星级和装备。');
+      }catch(error){status(error.message,true);}
+      preview();$('#posterPreview').scrollTop=top;
+      if(Number.isSafeInteger(index))$('#posterPreview [data-poster-correct="'+index+'"]')?.focus({preventScroll:true});
+    };
     $('#posterPreview').onclick=e=>{
+      const region=e.target.closest('button[data-poster-region]')?.dataset.posterRegion;
+      if(region!==undefined&&regions[region]&&mode==='local'&&ready()&&!confirm){
+        select(()=>PosterPhoto.cropRegion(picture(),regions[region]),true);return;
+      }
       const stage=e.target.closest('button[data-poster-stage]')?.dataset.posterStage;
       if(stage&&draft()?.boards[+stage]){
         preview(+stage);
         $('#posterPreview [data-poster-stage="'+stage+'"]').focus({preventScroll:true});
       }
     };
-    $('#posterViewLocal').onclick=()=>{if(results.local){mode='local';preview();}};
+    $('#posterViewLocal').onclick=()=>{if(results.local||regions.length){mode='local';preview();}};
     $('#posterViewAI').onclick=()=>{if(results.ai){mode='ai';preview();}};
     $('#posterSave').onclick=async()=>{
-      if(!draft()||!ready()||confirm)return;
+      if(!canSave())return;
       const token=generation,value=draft();
       saving=true;sync();status('正在保存到本机…');
       try{

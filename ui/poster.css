@@ -53,6 +53,15 @@
 #posterDialog .posterTabs button:first-child {margin-right:0}
 .posterEmpty {height:100%;min-height:118px;display:grid;align-content:center;justify-items:center;gap:8px;text-align:center}
 .posterEmpty>svg {height:46px;width:46px}
+.posterRegionHint {font-size:13px;color:var(--muted);line-height:1.65;margin-top:6px}
+.posterRegions {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(148px,100%),1fr));gap:10px;margin-top:12px}
+#posterDialog .posterRegions button {display:grid;gap:6px;height:auto;padding:7px;min-width:0;width:100%;font-size:13px}
+.posterRegions canvas {display:block;width:100%;min-width:0;border-radius:6px}
+.posterReview {display:flex;align-items:center;gap:8px;font-size:13px;line-height:1.55;margin-top:10px;cursor:pointer}
+#posterPreview .posterReview input {flex:none;width:16px;height:16px;margin:0;accent-color:var(--gold)}
+.posterCorrections {display:grid;gap:7px;margin-top:12px}
+.posterCorrections label {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px;font-size:13px}
+.posterCorrections select {width:100%;min-width:0;height:32px;border:1px solid var(--frame);border-radius:9px;padding-inline:9px;background:var(--ink);color:var(--light)}
 .posterBoard {
   --tile:polygon(50% 0,98% 24%,98% 76%,50% 100%,2% 76%,2% 24%);
   border-radius:13px;background:var(--inlay);border:1px solid var(--line);padding:10px 12px
@@ -65,6 +74,9 @@
   content:"";position:absolute;inset:1.5%;clip-path:var(--tile);background:var(--price,var(--frame))
 }
 .posterBoard>div>i::after {inset:5%;background:var(--ink)}
+.posterBoard>div>.posterHole {--price:var(--honey);color:var(--honey);font-style:normal;font-weight:700}
+.posterBoard>div>.posterHole::after {inset:8%}
+.posterHole span {position:absolute;inset:0;z-index:1;display:grid;place-items:center}
 .posterBoard img {width:85%;height:85%;object-fit:cover;position:absolute;inset:7.5%;clip-path:var(--tile)}
 .posterGear img {width:100%;height:100%;object-fit:cover;position:absolute;inset:0}
 .posterBoard b,.posterBoard em {position:absolute;display:block;font-size:11px;line-height:15px}

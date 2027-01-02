@@ -105,6 +105,11 @@ pub(super) fn recognize(db: &Value, dir: &Path, img: &RgbImage) -> Result<Value>
         !grids.is_empty(),
         "没找到完整的四排棋盘。请换张清晰的攻略图，或试试 AI 识图。"
     );
+    if let Some(regions) = grid::regions(img, &grids) {
+        // Neither geometry nor population identifies the final board. Wait
+        // for an explicit choice before reading any portraits or side lists.
+        return Ok(json!({"regions":regions, "size":img.dimensions()}));
+    }
     ensure!(
         grids.len() == 1,
         "图中有多种可能的站位，请裁剪到一张完整棋盘，或试试 AI 识图。"
@@ -122,7 +127,7 @@ pub(super) fn recognize(db: &Value, dir: &Path, img: &RgbImage) -> Result<Value>
     };
     for cell in occupied {
         let Hit::Card(id) = cell.hit else {
-            unresolved.push(format!("第 {} 行第 {} 列", cell.row, cell.col));
+            unresolved.push(json!([null, cell.row, cell.col]));
             continue;
         };
         let (items, stars) = gear.read(img, cell.x, cell.y, grid.dx);
@@ -154,10 +159,11 @@ pub(super) fn recognize(db: &Value, dir: &Path, img: &RgbImage) -> Result<Value>
             title = poster_labels::title(db, img, (grid.x, grid.y), grid.dx, &confirmed);
         }
     }
-    let mut result = poster::check(
-        db,
-        json!({"boards":[board],"extras":extras,"lineups":lineups}),
-    )?;
+    let mut candidate = json!({"boards":[board],"extras":extras,"lineups":lineups});
+    if let Some(raw) = candidate["boards"][0]["slots"].as_array_mut() {
+        raw.extend(unresolved);
+    }
+    let mut result = poster::check(db, candidate)?;
     ensure!(
         list(&result["boards"][0]["slots"]).len() >= 2,
         "没有核对到足够的不同弈子，请换一张图。"
@@ -168,15 +174,6 @@ pub(super) fn recognize(db: &Value, dir: &Path, img: &RgbImage) -> Result<Value>
     if let Some(warnings) = result["warnings"].as_array_mut() {
         if inferred {
             warnings.push(json!("名称和主 C 参考了本季同名单阵容，请核对。"));
-        }
-        if !unresolved.is_empty() {
-            let shown = &unresolved[..unresolved.len().min(3)];
-            let more = if shown.len() == unresolved.len() {
-                String::new()
-            } else {
-                format!("等 {} 格", unresolved.len())
-            };
-            warnings.push(json!(format!("{}{more}未确认，已留空。", shown.join("、"))));
         }
     }
     Ok(result)

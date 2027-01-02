@@ -3,6 +3,9 @@
 // coordinates is a note, never a second board or a source of extra units.
 (function(root){
   const F=typeof module==='object'?require('./formation'):root.Formation;
+  // Only originally empty, explicitly flagged coordinates are reversible
+  // here. All other changes belong to the full roster editor.
+  const repairable=new WeakMap();
   const integer=(n,low,high)=>Number.isInteger(n)&&n>=low&&n<=high;
   const id=value=>typeof value==='string'&&/^\d{1,12}$/.test(value);
   const text=(value,max)=>typeof value==='string'&&value.length<=max&&value.trim()&&
@@ -49,6 +52,14 @@
     }
     const final=boards[2];
     check(final,'请提供带有后期成型棋盘的图片');
+    const missing=data.unconfirmed??[],unconfirmed=[];
+    check(Array.isArray(missing)&&missing.length<=F.capacity,'待核对的格子过多，请重新识别');
+    for(const cell of missing){
+      check(Array.isArray(cell)&&cell.length===2&&integer(cell[0],1,4)&&integer(cell[1],1,7)&&
+        !F.at(final,...cell)&&!unconfirmed.some(([r,c])=>r===cell[0]&&c===cell[1]),'待核对的站位冲突，请重新识别');
+      unconfirmed.push([...cell]);
+    }
+    const incomplete=data.incomplete===true||unconfirmed.length>0;
     const phases=boards.filter(Boolean);
     check(phases.every((b,i)=>!i||b.level>phases[i-1].level),'请核对各阶段的启用等级顺序');
 
@@ -71,7 +82,7 @@
     let previous=final.slots.map(slot=>slot.id);
     const additions=[];
     for(const row of extras){
-      if(final.level!==final.population||data.incomplete===true)break;
+      if(final.level!==final.population||incomplete)break;
       if(!previous.every(id=>row.ids.includes(id)))break;
       const add=row.ids.filter(id=>!previous.includes(id));
       if(add.length>2)break;
@@ -85,9 +96,30 @@
     const {warnings=[]}=data;
     check(Array.isArray(warnings)&&warnings.length<=20&&Array.from(warnings).every(s=>text(s,240)),
       '识别提示异常，请重新识别');
-    return {set:db.set,version:db.version,title:data.title.trim(),boards,notes,additions,incomplete:data.incomplete===true,
+    const draft={set:db.set,version:db.version,title:data.title.trim(),boards,notes,additions,incomplete,unconfirmed,
       warnings:[...new Set(warnings)],lineups,extras};
+    if(unconfirmed.length)repairable.set(draft,{cells:unconfirmed.map(cell=>[...cell]),extras});
+    return draft;
   }
-  const api={read};
+  function positions(draft){
+    return (repairable.get(draft)?.cells||[]).map(cell=>[...cell]);
+  }
+  function correct(draft,index,hero,db){
+    const cells=positions(draft);
+    check(integer(index,0,cells.length-1)&&(hero===''||id(hero)),'请重新核对待补的位置和弈子');
+    const [row,col]=cells[index];
+    const boards=draft.boards.filter(Boolean).map(F.wire),final=boards.find(b=>b.index===2);
+    final.slots=final.slots.filter(([,r,c])=>r!==row||c!==col);
+    if(hero)final.slots.push([hero,row,col,0,[]]);
+    const unconfirmed=cells.filter(([r,c])=>!final.slots.some(([,y,x])=>y===r&&x===c));
+    // A hand-filled board can exceed its activation level. Hide conflicting
+    // higher-level notes until that edit is undone, never shift their levels.
+    const original=repairable.get(draft);
+    const extras=original.extras.filter(row=>row.level>final.slots.length);
+    const checked=read({...draft,boards,unconfirmed,extras,incomplete:true},db);
+    repairable.set(checked,original);
+    return checked;
+  }
+  const api={read,positions,correct};
   if(typeof module==='object')module.exports=api;else root.PosterDraft=api;
 })(globalThis);

@@ -6,6 +6,8 @@ use image::{imageops, RgbImage};
 use serde_json::Value;
 use std::{collections::BTreeSet, path::Path};
 
+mod detail;
+
 #[derive(Clone, Copy)]
 struct Square {
     x: u32,
@@ -105,7 +107,13 @@ fn face(img: &RgbImage, b: Square, inset: u32) -> Face {
     out
 }
 
-fn bank(db: &Value, dir: &Path) -> Vec<(String, Face)> {
+struct Reference {
+    id: String,
+    whole: Face,
+    detail: detail::Detail,
+}
+
+fn bank(db: &Value, dir: &Path) -> Vec<Reference> {
     let Some(set) = db["set"].as_u64().filter(|n| (1..=999).contains(n)) else {
         return vec![];
     };
@@ -117,23 +125,26 @@ fn bank(db: &Value, dir: &Path) -> Vec<(String, Face)> {
                 .ok()?
                 .to_rgb8();
             let (w, h) = img.dimensions();
-            (w >= 18 && h >= 18)
-                .then(|| (id.to_owned(), face(&img, Square { x: 0, y: 0, w, h }, 0)))
+            (w >= 18 && h >= 18).then(|| Reference {
+                id: id.to_owned(),
+                whole: face(&img, Square { x: 0, y: 0, w, h }, 0),
+                detail: detail::detail(&img),
+            })
         })
         .collect()
 }
 
-fn read(img: &RgbImage, b: Square, bank: &[(String, Face)]) -> Option<String> {
+fn read(img: &RgbImage, b: Square, bank: &[Reference]) -> Option<String> {
     let templates = [0, 2, 4, 6, 8].map(|p| face(img, b, (b.w * p + 50) / 100));
     let mut first = u32::MAX;
     let mut next = u32::MAX;
     let mut found = None;
-    for (id, known) in bank {
+    for reference in bank {
         let cost = templates
             .iter()
             .map(|tile| {
                 tile.iter()
-                    .zip(known)
+                    .zip(&reference.whole)
                     .map(|(a, b)| u32::from(a.abs_diff(*b)))
                     .sum::<u32>()
             })
@@ -141,7 +152,7 @@ fn read(img: &RgbImage, b: Square, bank: &[(String, Face)]) -> Option<String> {
         if cost < first {
             next = first;
             first = cost;
-            found = Some(id);
+            found = Some(&reference.id);
         } else {
             next = next.min(cost);
         }
@@ -157,8 +168,8 @@ struct Row {
     ids: Vec<String>,
 }
 
-fn rows(img: &RgbImage, tiles: &[Square], bank: &[(String, Face)]) -> Vec<Row> {
-    let mut rows = vec![];
+fn rows(img: &RgbImage, tiles: &[Square], bank: &[Reference], population: usize) -> Vec<Row> {
+    let mut candidates = vec![];
     for &start in tiles {
         let mut cells: Vec<_> = tiles
             .iter()
@@ -182,10 +193,41 @@ fn rows(img: &RgbImage, tiles: &[Square], bank: &[(String, Face)]) -> Vec<Row> {
         {
             continue;
         }
+        candidates.push((start, pitch, cells));
+    }
+    // Require a possible full-board row before comparing any art. Bound
+    // detailed matching to at most one table's worth of portraits (2..=10).
+    let anchors: Vec<_> = candidates
+        .iter()
+        .filter(|(_, _, cells)| cells.len() == population)
+        .map(|(start, pitch, _)| (*start, *pitch))
+        .collect();
+    candidates.retain(|(start, pitch, _)| {
+        anchors.iter().any(|(a, p)| {
+            start.x.abs_diff(a.x) * 8 <= a.w
+                && pitch.abs_diff(*p) * 8 <= a.w
+                && start.w.abs_diff(a.w) * 7 <= a.w
+        })
+    });
+    let closeups = candidates
+        .iter()
+        .map(|(_, _, cells)| cells.len())
+        .sum::<usize>()
+        <= 54;
+    let mut rows = vec![];
+    for (start, pitch, cells) in candidates {
         // Skipping one unrecognized portrait would silently invent a smaller roster.
         let Some(ids) = cells
             .iter()
-            .map(|&b| read(img, b, bank))
+            .map(|&b| {
+                read(img, b, bank).or_else(|| {
+                    if closeups && b.w >= 32 {
+                        detail::read(img, b, bank)
+                    } else {
+                        None
+                    }
+                })
+            })
             .collect::<Option<Vec<_>>>()
         else {
             continue;
@@ -232,7 +274,7 @@ pub(super) fn variants(
     if bank.len() < already.len() || bank.len() * 5 < list(&db["heroes"]).len() * 4 {
         return vec![];
     }
-    let rows = rows(img, &tiles, &bank);
+    let rows = rows(img, &tiles, &bank, already.len());
     anchored(&rows, &confirmed)
 }
 
@@ -292,7 +334,11 @@ mod tests {
         let mut bank = vec![];
         for (i, rgb) in colors.iter().enumerate().take(5) {
             let face = std::array::from_fn(|index| rgb[index % 3]);
-            bank.push((i.to_string(), face));
+            bank.push(Reference {
+                id: i.to_string(),
+                whole: face,
+                detail: [*rgb; 64],
+            });
         }
         for (j, row) in groups.iter().enumerate() {
             for (i, &key) in row.iter().enumerate() {
@@ -304,8 +350,41 @@ mod tests {
             }
         }
         let confirmed: Vec<_> = board.iter().map(|s| s.to_string()).collect();
-        let rows = rows(&img, &squares(&img), &bank);
+        let rows = rows(&img, &squares(&img), &bank, board.len());
         anchored(&rows, &confirmed.iter().collect())
+    }
+
+    #[test]
+    fn zoomed_catalogue_faces_match_without_reading_corner_badges_or_shortcuts() {
+        let art = RgbImage::from_fn(48, 48, |x, y| {
+            if y >= 34 || (y < 18 && !(15..=28).contains(&x)) {
+                return Rgb([255, 202, 18]);
+            }
+            Rgb([(x * 5) as u8, (y * 6) as u8, ((x + y) * 3) as u8])
+        });
+        let mut crop = RgbImage::from_fn(30, 30, |x, y| {
+            let (x, y) = (x + 9, y + 8);
+            Rgb([(x * 5) as u8, (y * 6) as u8, ((x + y) * 3) as u8])
+        });
+        let tile = Square {
+            x: 0,
+            y: 0,
+            w: 48,
+            h: 48,
+        };
+        let hero = |id: &str, img: &RgbImage| Reference {
+            id: id.to_owned(),
+            whole: [0; N],
+            detail: detail::detail(img),
+        };
+        let mut bank = vec![hero("41", &crop)];
+        imageops::rotate180_in_place(&mut crop);
+        bank.push(hero("51", &crop));
+        assert_eq!(detail::read(&art, tile, &bank).as_deref(), Some("41"));
+        imageops::rotate180_in_place(&mut crop);
+        bank.push(hero("61", &crop));
+        assert!(detail::read(&art, tile, &bank).is_none());
+        assert!(detail::read(&RgbImage::new(48, 48), tile, &bank).is_none());
     }
 
     #[test]

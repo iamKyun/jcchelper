@@ -96,6 +96,24 @@ const PosterPhoto=(()=>{
     const x=Math.floor(w*rect.x),y=Math.floor(h*rect.y);
     return [x,y,Math.min(w,Math.ceil(w*(rect.x+rect.w)))-x,Math.min(h,Math.ceil(h*(rect.y+rect.h)))-y];
   }
-  return {load,info,rectangle,pixels,crop:(img,rect)=>raster(img,...pixels(img,rect))};
+  // Native proposals refer to the decoded, oriented pixels. Do not scale a
+  // stale result to another picture, or offer alternate fits of one board.
+  function regions(img,data){
+    const {naturalWidth:w,naturalHeight:h}=img,boxes=data?.regions,size=data?.size;
+    const error='棋盘范围无法核对，请手动框选一张完整棋盘';
+    if(!Array.isArray(size)||size.length!==2||size[0]!==w||size[1]!==h||
+      !Array.isArray(boxes)||boxes.length<2||boxes.length>12)throw new Error(error);
+    const out=[];
+    for(const box of boxes){
+      if(!Array.isArray(box)||box.length!==4||!Array.from(box).every(Number.isSafeInteger))throw new Error(error);
+      const [x,y,width,height]=box;
+      if(x<0||y<0||width<120||height<64||x+width>w||y+height>h||
+        out.some(([a,b,u,v])=>x<a+u&&a<x+width&&y<b+v&&b<y+height))throw new Error(error);
+      out.push([...box]);
+    }
+    return out;
+  }
+  return {load,info,rectangle,pixels,regions,crop:(img,rect)=>raster(img,...pixels(img,rect)),
+    cropRegion:(img,box)=>raster(img,...box)};
 })();
 if(typeof module==='object')module.exports=PosterPhoto;

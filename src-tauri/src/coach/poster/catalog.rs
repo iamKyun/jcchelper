@@ -349,6 +349,17 @@ impl<'a> Catalog<'a> {
         let mut result = json!({"title":title,"boards":boards,"warnings":warnings,"extras":extras,"lineups":lineups});
         if incomplete {
             result["incomplete"] = json!(true);
+            // No proposed identity, equipment, or free text for a rejected
+            // unit reaches the preview. Highlight only still-empty cells.
+            let holes: BTreeSet<_> = raw_final
+                .into_iter()
+                .flat_map(|row| list(&row["slots"]))
+                .filter_map(|v| Some((number(&v[1], 1..=4)?, number(&v[2], 1..=7)?)))
+                .filter(|&(r, c)| !last.slots.iter().any(|s| (s.1, s.2) == (r, c)))
+                .collect();
+            if !holes.is_empty() {
+                result["unconfirmed"] = json!(holes);
+            }
         }
         Ok(result)
     }

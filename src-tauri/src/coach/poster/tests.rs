@@ -87,7 +87,8 @@ fn contradictory_cells_bad_coordinates_and_ambiguous_catalogue_entries_are_not_g
         &db,
         json!({"boards":[{"index":2,"level":4,"carry":"12","slots":[
         ["11",1,1,4,["51","0","NEVER_SEND"]],["12",1,2],["12",1,3],["13",1,2],
-        ["13",0,2],["14",2,3],["13",2,8],["13",257,1],["13",1.3,1]
+        ["13",0,2],["14",2,3],["13",2,8],["13",257,1],["13",1.3,1],
+        [null,1,1],[null,3,6],[null,3,6]
     ]}],"extras":[{"level":5,"ids":["11"]}]}),
     )?;
     assert_eq!(
@@ -96,6 +97,10 @@ fn contradictory_cells_bad_coordinates_and_ambiguous_catalogue_entries_are_not_g
     );
     assert!(result["boards"][0]["carry"].is_null());
     assert_eq!(result["incomplete"], true);
+    assert_eq!(
+        result["unconfirmed"],
+        json!([[1, 2], [1, 3], [2, 3], [3, 6]])
+    );
     assert_eq!(result["extras"], json!([]));
     assert!(!result["warnings"].as_array().unwrap().is_empty());
     assert!(!result.to_string().contains("NEVER_SEND"));

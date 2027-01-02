@@ -416,6 +416,66 @@ pub(super) fn detect(img: &RgbImage) -> Vec<Grid> {
     accepted.into_iter().map(|f| f.grid).collect()
 }
 
+// Keep a little space around the outer hexagons so the player's selected
+// crop can be checked independently. Overlapping fits are often different
+// translations of ONE lattice. Offering those as separate boards would let
+// a selection accidentally change the column numbers.
+pub(super) fn regions(img: &RgbImage, grids: &[Grid]) -> Option<Vec<[u32; 4]>> {
+    if !(2..=12).contains(&grids.len()) {
+        return None;
+    }
+    let mut out: Vec<[u32; 4]> = Vec::with_capacity(grids.len());
+    let mut grouped = [false; 12];
+    for (i, g) in grids.iter().enumerate() {
+        if grouped[i] {
+            continue;
+        }
+        let (mut x, mut y, mut right, mut bottom) = (img.width(), img.height(), 0, 0);
+        let mut tied = false;
+        for (j, fit) in grids
+            .iter()
+            .enumerate()
+            .skip(i)
+            .filter(|(_, a)| g.near(**a, 1.2))
+        {
+            grouped[j] = true;
+            tied |= i != j;
+            x = x.min((fit.x - 0.56 * fit.dx).floor() as u32);
+            y = y.min((fit.y - 0.65 * fit.dx).floor() as u32);
+            right = right
+                .max((fit.x + 7.06 * fit.dx).ceil() as u32)
+                .min(img.width());
+            bottom = bottom
+                .max((fit.y + 3.0 * fit.dy + 0.65 * fit.dx).ceil() as u32)
+                .min(img.height());
+        }
+        // A narrower panel pasted onto a wider image often has a solid
+        // margin that accommodates a second fit shifted by one column.
+        // Keep the union, discarding only perfectly uniform outer padding;
+        // the selected crop must still pass the normal single-board check.
+        if tied {
+            let blank = |u| (y + 1..bottom).all(|v| img.get_pixel(u, v) == img.get_pixel(u, y));
+            while right > x && blank(right - 1) {
+                right -= 1;
+            }
+            while x < right && blank(x) {
+                x += 1;
+            }
+        }
+        if right < x + 120
+            || bottom < y + 64
+            || out
+                .iter()
+                .any(|&[a, b, w, h]| x < a + w && a < right && y < b + h && b < bottom)
+        {
+            return None;
+        }
+        out.push([x, y, right - x, bottom - y]);
+    }
+    out.sort_by_key(|p| (p[1], p[0]));
+    (out.len() >= 2).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_disjoint_boards_even_with_different_contrast() {
+    fn disjoint_boards_offer_independent_crops_even_with_different_contrast() {
         let a = Grid {
             x: 52.,
             y: 81.,
@@ -600,6 +660,25 @@ mod tests {
                 matches!(found.as_slice(), [first, second] if close(*first, bright) && close(*second, faint)),
                 "{found:?}"
             );
+            assert!(regions(&img, &[a, Grid { x: a.x + a.dx, ..a }]).is_none());
+            // A shifted alternative in one panel must not be offered as a
+            // third board or disqualify an unrelated second panel.
+            if bright.y == b.y || faint.y == b.y {
+                let grouped = regions(&img, &[a, b, Grid { x: b.x + b.dx, ..b }]).unwrap();
+                assert_eq!(grouped.len(), 2);
+            }
+            let boxes = regions(&img, &found).unwrap();
+            assert_eq!(boxes.len(), 2);
+            for [x, y, w, h] in boxes {
+                let crop = image::imageops::crop_imm(&img, x, y, w, h).to_image();
+                let board = detect(&crop);
+                assert!(
+                    matches!(board.as_slice(), [g] if found.iter().any(|original|
+                        close(Grid{x:g.x + x as f32, y:g.y + y as f32,..*g}, *original)
+                    )),
+                    "{board:?}"
+                );
+            }
         }
     }
 }

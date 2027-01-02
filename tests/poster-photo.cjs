@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {info,pixels,rectangle,load}=require('../ui/poster-photo');
+const {info,pixels,rectangle,load,regions}=require('../ui/poster-photo');
 const png=(w,h)=>new Uint8Array([0x89,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,w>>>24,w>>>16,w>>>8,w,h>>>24,h>>>16,h>>>8,h]).buffer;
 const jpeg=new Uint8Array([255,216,255,225,0,4,0,2,255,255,194,0,8,8,4,0,8,0,1,255,218]);
 const bmp=new ArrayBuffer(26),b=new DataView(bmp);
@@ -32,7 +32,21 @@ assert.deepEqual(box,{x:0,y:.25,w:.875,h:.75});
 assert.deepEqual(pixels({naturalWidth:800,naturalHeight:360},box),[0,90,700,270]);
 const reverse=rectangle({x:.75,y:.125},{x:.25,y:.75});
 assert.deepEqual(pixels({naturalWidth:667,naturalHeight:399},reverse),[166,49,335,251]);
+const image={naturalWidth:1200,naturalHeight:900};
+const choices=[[10,0,740,400],[15,400,750,500]];
+const panels=(boxes,size=[1200,900])=>regions(image,{regions:boxes,size});
+const checked=panels(choices);
+assert.deepEqual(checked,choices);
+assert.notEqual(checked[0],choices[0]);
+assert.throws(()=>panels(choices,[900,1200]),/手动框选/);
+for(const invalid of [
+  [],[choices[0]],[choices[0],choices[0]],...[
+    [-1,410,700,400],[10,400,740,501],[10,400,1200,400],[0,400,119,64],
+    [10,400,700.5,320],[10,399,740,410],[null,410,700,400],['10',410,700,400]
+  ].map(b=>[choices[0],b])
+])assert.throws(()=>panels(invalid),/手动框选/);
 Promise.all([
+  require('./poster-preview.cjs')(),
   assert.rejects(load({size:16777217,arrayBuffer:assert.fail}),/16 MB/),
   assert.rejects(load({size:svg.byteLength,type:'image/png',arrayBuffer:()=>svg}),/图片/)
 ]).then(()=>console.log('PASS • 攻略图格式、尺寸限制、反向框选与边界裁剪')).catch(e=>{console.error(e);process.exitCode=1;});

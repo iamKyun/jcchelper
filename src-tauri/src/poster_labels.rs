@@ -45,8 +45,7 @@ fn compose(img: &RgbImage, centers: &[(f32, f32)], dx: f32) -> Vec<u8> {
     // At small scales the original glyphs may be only 9 pixels tall. Include
     // contrasted views in the same OCR call, bounded by Reader's 3600px limit.
     let n = centers.len();
-    let small_text = dx < CROP_W as f32 && VIEWS * n * HEIGHT <= 3600;
-    let views = if small_text { VIEWS } else { 1 };
+    let views = if VIEWS * n * HEIGHT <= 3600 { VIEWS } else { 1 };
     let mut sheet = vec![255; WIDTH * HEIGHT * n * views * 4];
     for (i, &(x, y)) in centers.iter().enumerate() {
         let x0 = x.round() - (w / 2) as f32;
@@ -61,13 +60,36 @@ fn compose(img: &RgbImage, centers: &[(f32, f32)], dx: f32) -> Vec<u8> {
         let tile = imageops::crop_imm(img, x0 as u32, y0 as u32, w, h);
         let small = imageops::resize(&*tile, CROP_W, CROP_H, imageops::FilterType::Triangle);
         paint(&mut sheet, i, &small, None, false);
-        if small_text {
+        if views == 1 {
+            continue;
+        }
+        if dx < CROP_W as f32 {
             let detail = imageops::resize(&*tile, CROP_W, CROP_H, imageops::FilterType::CatmullRom);
             let blurred = imageops::blur(&detail, CROP_W as f32 / 64.);
             paint(&mut sheet, n + i, &detail, Some(&blurred), false);
             paint(&mut sheet, 2 * n + i, &detail, Some(&blurred), true);
             let enlarged = imageops::resize(&*tile, 150, 48, imageops::FilterType::CatmullRom);
             paint(&mut sheet, 3 * n + i, &enlarged, None, true);
+        } else {
+            // Large posters can centre names slightly higher, with bright
+            // armour on either side. Preserve glyph scale while varying the
+            // margins. Disagreeing names still fail the independent face gate.
+            let top = y0 - (dx * 0.055).round();
+            if top < 0. {
+                continue;
+            }
+            for (j, fraction) in [0.60_f32, 0.45, 0.75].into_iter().enumerate() {
+                let width = (dx * fraction).round() as u32;
+                let left = x.round() as u32 - width / 2;
+                let shifted = imageops::crop_imm(img, left, top as u32, width, h);
+                let detail = imageops::resize(
+                    &*shifted,
+                    (fraction * 170.).round() as u32,
+                    CROP_H,
+                    imageops::FilterType::CatmullRom,
+                );
+                paint(&mut sheet, (1 + j) * n + i, &detail, None, j == 2);
+            }
         }
     }
     sheet

@@ -80,7 +80,9 @@ impl Bank {
         }
         // Reuse the sampling offsets across cards and across all 28 positions.
         let mut warps = Vec::new();
-        for size in (65..=130).step_by(5) {
+        // The catalogue can be a tight face crop even when a guide uses
+        // the whole portrait. Keep the same confidence and runner-up gates.
+        for size in (45..=130).step_by(5) {
             for ix in -4..=4 {
                 for iy in -2..=10 {
                     let coord = |v: f32, offset: i32| {
