@@ -9,7 +9,7 @@ const fields={autoScout:{checked:true},hudEnabled:{checked:true},fieldMarks:{che
 const core=file=>require('../ui/'+file);
 const sent=[],clicks=[];
 const context=vm.createContext({
-  db,E:core('engine'),Engine:core('engine'),Season:core('season'),Tempo:core('tempo'),Playbook:core('playbook'),
+  db,E:core('engine'),Engine:core('engine'),Season:core('season'),SeasonRules:core('season-rules'),Tempo:core('tempo'),Playbook:core('playbook'),
   Smeech:core('smeech'),Synergy:core('synergy'),Outlook:core('outlook'),TeamChoice:core('team-choice'),
   Timeline:{clear:noop,observe:noop,idle:noop,stale:noop,usage:noop,local:noop},
   Journal:{interrupt:noop,track:noop,observe:noop,token:noop},Mains:{stamp:()=>'',reset:noop,pinned:()=>true},
@@ -18,7 +18,7 @@ const context=vm.createContext({
   $:selector=>fields[selector.slice(1)],dialog:{open:false},short:s=>s,clearTimeout,setTimeout,
   manual:empty(),excluded:empty(),choices:null,live:true,mismatch:false,source:'live',lastBoard:'',signal:'',
   heroes:Object.fromEntries(db.heroes.map(h=>[h.id,h])),items:{},auto:empty(),state:null,
-  native:{},send:(type,data)=>sent.push({type,data}),tab:'live',render:()=>paint()
+  native:{},send:(type,data)=>sent.push({type,data}),tab:'live',render:()=>paint(),setStatus:noop
 });
 const coach=vm.runInContext(['scout','scout-cells','coach'].map(name=>
   fs.readFileSync(require.resolve('../ui/'+name+'.js'),'utf8')).join('\n')+'\nCoach',context);
@@ -41,6 +41,53 @@ function read(f=own){
 }
 function shown(q,offset=0){
   coach.receive('scoutShown',{round:q.b.round,serial:serial+offset,token:q.scout.token});
+}
+{
+  const pair=(x1,x2)=>({...opponent,units:['4558','4569'],pieces:[
+    {...opponent.pieces[0],x:x1,y:512},{...own.pieces[1],x:x2,y:317}
+  ]});
+  const left=pair(319,368),right=pair(709,604),fresh=()=>/画面[左右]侧/.test(context.signal);
+  coach.reset();
+  const start=sent.length,current=read(),original=JSON.stringify(current.context);
+  shown(current);
+  coach.scouted(left);
+  assert.match(context.signal,/画面左侧有两星凯尔和两星约里克/);
+  assert.ok(!coach.overlayPlan());
+  coach.scouted(right);
+  assert.match(context.signal,/画面右侧有两星凯尔和两星约里克/);
+  assert.doesNotMatch(context.signal,/左侧|对位|前排|换边|同行|格|private/);
+  coach.scouted(opponent);
+  assert.ok(!fresh());
+  coach.scouted(left);
+  const back=read();
+  assert.ok(!fresh()&&!back.b.rivals.some(Boolean));
+  assert.equal(JSON.stringify(back.context),original);
+  assert.doesNotMatch(JSON.stringify([sent.slice(start),coach.overlayPlan(),coach.scoutEvidence()]),/画面[左右]侧|private/);
+  for(const event of ['suspended','shopDirty','live','error','held','round','layout','disable','lineup','unreadable','reset']){
+    coach.reset();
+    read();
+    coach.scouted(right);
+    assert.ok(fresh());
+    if(event==='held')coach.scouted(left,true);
+    else if(event==='round')coach.scouted({...left,round:'4-3'});
+    else if(event==='layout')coach.scouted({...left,width:1920,height:1080});
+    else if(event==='disable'){fields.autoScout.checked=false;coach.clearIntel();fields.autoScout.checked=true;}
+    else if(event==='unreadable')coach.scouted({...left,pieces:[]});
+    else if(event==='reset')coach.reset();
+    else if(event==='lineup')coach.receive('frame',{frame:{lineupPage:'checking'}});
+    else coach.receive(event,null);
+    assert.ok(!fresh(),event);
+  }
+  coach.reset();
+  read();
+  let expire;
+  context.setTimeout=(fn,ms)=>{assert.equal(ms,5000);expire=fn;return 1;};
+  coach.scouted(left);
+  context.setTimeout=setTimeout;
+  assert.ok(fresh());
+  expire();
+  assert.ok(!fresh(),'no further frames must also withdraw the screen note');
+  coach.reset();
 }
 {
   const current=read(),original=JSON.stringify(current.context),plan=coach.overlayPlan();

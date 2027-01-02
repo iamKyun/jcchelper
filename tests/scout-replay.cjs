@@ -50,6 +50,7 @@ function checkFrame(db,frame,width,height,t){
   const scope={session:1,round,layout:Cells.layout(f),atMs:1000};
   assert.equal(cache.observe(db,{...f,source:'replay'},scope),false);
   assert.equal(cache.observe(db,{...f,replay:true},{...scope,atMs:1200}),false);
+  assert.equal(Cells.screenPair(db,{...f,replay:true}),'');
   const seen=cache.read({...scope,atMs:1300});
   assert.ok(!seen.available&&!seen.cells.length&&!seen.stars.length);
   t.rejectedReplays++;

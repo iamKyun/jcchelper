@@ -15,7 +15,15 @@ const Coach=(()=>{
   let rollWindow=null,observedTraits=null,scoutRequest=0,scoutSession=0;
   const intel=Tempo.scouting(),teamChoices=TeamChoice.tracker(),scoutTurns=ScoutTurn.tracker();
   const scoutCells=ScoutCells.tracker();
-  function clearIntel(){intel.reset(++scoutSession);scoutCells.reset(scoutSession);scoutTurns.clear();}
+  const scoutPrefix='正在查看对手 · ';
+  let sight=null;
+  function clearSight(){
+    if(!sight)return;
+    const {timer,text}=sight;
+    clearTimeout(timer);sight=null;
+    if(signal===text){signal='';lastBoard='';setStatus();}
+  }
+  function clearIntel(){clearSight();intel.reset(++scoutSession);scoutCells.reset(scoutSession);scoutTurns.clear();}
   function scoutScope(){
     return {session:scoutSession,round:auto.round,layout:ScoutCells.layout(auto),atMs:Date.now(),
       manual:hasManualInput(),preview:source!=='live'||!live||!$('#autoScout').checked};
@@ -35,7 +43,8 @@ const Coach=(()=>{
     if(!state?.board?.match||!live||source!=='live')return;
     agenda.forgetDisplay();
     signals.interrupt();cancelPending();clearTimeout(scheduled);
-    dirty=true;beforeScout=true;state.held=true;signal='正在查看对手 · 暂留己方棋盘';
+    clearTimeout(sight?.timer);sight=null;
+    dirty=true;beforeScout=true;state.held=true;signal=scoutPrefix+'暂留己方棋盘';
     Journal.interrupt();
     if($('#autoScout').checked&&!held&&f.round===auto.round&&!f.roundHeld&&!f.replay&&!f.fromPaste&&!f.seasonMismatch){
       const seen=scoutCells.observe(db,f,scoutScope());
@@ -46,7 +55,9 @@ const Coach=(()=>{
       if(seen){
         const row=Playbook.scout(db,f,f.round);
         if(row)intel.observe({...row,units:seen.stars.map(p=>p.id)},{round:auto.round,session:scoutSession});
-        signal='正在查看对手 · '+recentSightings();
+        const pair=!auto.roundHeld&&!auto.combat&&!auto.draft&&!auto.rolling&&!auto.choices?.length&&ScoutCells.screenPair(db,f);
+        signal=pair?'对手'+pair:scoutPrefix+recentSightings();
+        sight={text:signal,timer:setTimeout(clearSight,5000)};
       }
     }else{scoutTurns.clear();scoutCells.clear();}
     render();Timeline.stale('查看对手');
@@ -349,6 +360,7 @@ const Coach=(()=>{
     if(auto.choices?.join()!=f.choices.join())choices=null;
   }
   function advance(data){
+    clearSight();
     if(dirty||serial!==data.serial||data.rolling||scoutTurns.expired())lastBoard='';
     serial=data.serial;
     dirty=false;
@@ -1004,8 +1016,9 @@ const Coach=(()=>{
       }
       return true;
     }
-    if(type==='shopDirty'){scoutTurns.clear();scoutCells.clear();}
+    if(type==='shopDirty'){clearSight();scoutTurns.clear();scoutCells.clear();}
     if(type==='suspended'||type==='error'||type==='live'||type==='frame'&&data?.frame?.lineupPage){
+      clearSight();
       teamChoices.clear();
       scoutTurns.clear();scoutCells.clear();
       agenda.forgetDisplay();

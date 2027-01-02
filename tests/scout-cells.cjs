@@ -17,6 +17,37 @@ const check=(n=2,atMs=1400)=>{
 const start=()=>{const cache=Cells.tracker();cache.reset(scope.session);return cache;};
 const blocked=obs=>{assert.equal(obs.available,false);assert.deepEqual(obs.cells,[]);};
 {
+  const a={...raw[0],x:319,y:512,star:2,confidence:95},b={...raw[1],x:368,y:317,star:3};
+  const right=[{...a,x:709},{...b,x:604}];
+  const pair=(pieces,extra={})=>Cells.screenPair(db,{...frame,pieces,...extra});
+  for(const [width,height] of [[1280,720],[1920,1080],[2560,1440]]){
+    const size={width,height};
+    assert.equal(pair([a,b],size),'画面左侧有三星约里克和两星凯尔');
+    assert.equal(pair(right,size),'画面右侧有三星约里克和两星凯尔');
+    assert.equal(pair([a,right[1]],size),'');
+    assert.equal(pair([a,b,{...right[0],name:raw[2].name},{...right[1],name:raw[3].name}],size),'');
+    assert.equal(pair([a,{...b,x:b.x+24}],size),'');
+    assert.equal(pair([a,b,{...a,name:'',x:a.x+1}],size),'');
+  }
+  for(const patch of [{slot:0},{slot:undefined},{x:486},{x:360,y:380,star:1},{x:400,y:251},{x:450,y:512},
+    {star:1},{star:0},{star:4},{star:'2'},{confidence:94},{confidence:101},{confidence:96.5},
+    {name:a.name},{name:''},{name:'not-in-season'}])assert.equal(pair([a,{...b,...patch}]),'',JSON.stringify(patch));
+  assert.equal(pair([a,b,{...a,x:709}]),'','a duplicate identity has no single confirmed side');
+  assert.equal(pair([{...a,x:a.x-20},b,{...a,name:'',x:a.x-25}]),'','a moving bar may overlap a projected bar');
+  const forms=require('../src-tauri/season-rules.json')[19].exclusiveForms[0];
+  const season={set:19,heroes:forms};
+  const conflict={...frame,units:forms.map(h=>h.id),pieces:[a,b].map((p,i)=>({...p,name:forms[i].id}))};
+  assert.equal(Cells.screenPair(season,conflict),'');
+  assert.equal(start().observe(season,conflict,scope),null,'mutually exclusive forms cannot confirm a sighting');
+  assert.equal(pair([a,{...b,confidence:92}]),'','two consecutive weak labels never imply a side');
+  assert.equal(pair([a,{...b,confidence:92}]),'');
+  for(const patch of [{width:1280},{width:960,height:540},{round:'4-8'},{choices:['1']},{units:[a.name]},
+    {scout:false},{match:false},{manual:true},{replay:true},{fromPaste:true},{lineupPage:'read'},{preview:true},
+    {source:'replay'},{source:'observed'},{held:true},{roundHeld:true},{rolling:true},{combat:true},{obscured:true},
+    {seasonMismatch:true},{draft:true},{finished:true}])assert.equal(pair([a,b],patch),'',JSON.stringify(patch));
+  console.log('PASS • side note uses distinct current high-star field bars at 720p, 1080p and 1440p, never orientation or pairing');
+}
+{
   const tracker=start();
   const at=atMs=>({...scope,atMs});
   const a={...frame,pieces:[{...raw[0],confidence:86},...raw.slice(1)]};
