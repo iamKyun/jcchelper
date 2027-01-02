@@ -274,6 +274,10 @@ pub fn valid(db: &V) -> bool {
             .iter()
             .all(|k| list(&db[*k]).iter().all(|i| valid_id(strval(&i["id"]))))
 }
+pub(crate) fn save_guide_cache(dir: &Path, db: &V) {
+    guides::save(dir, db);
+}
+
 pub fn load(dir: &Path) -> Option<V> {
     let content = fs::read(dir.join("library.json")).ok()?;
     let mut db: V = serde_json::from_slice(&content).ok().filter(valid)?;

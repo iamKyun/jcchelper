@@ -527,6 +527,7 @@ document.addEventListener('click',e=>{
     case 'stage':case 'plan':Guide.choose(action,Number(id));break;
     case 'copy':Lineup.copy(id);break;
     case 'strategyDetail':LibrarySync.loadDiagram(id);break;
+    case 'strategyNotes':LibrarySync.loadDiagram(id,true);break;
     case 'sync':LibrarySync.retry();break;
     case 'source':case 'heroSource':send(action,{id});break;
   }
@@ -712,11 +713,14 @@ function receive(msg){
     case 'strategyDetail':{
       if(!db||db.set!==data.set||db.version!==data.version||data.comp?.kind!=='guide')break;
       const team=db.comps.find(c=>c.compId===data.comp.compId&&c.kind==='guide');
-      if(!team||team.heroes.length!==data.comp.heroes.length||
-        team.heroes.some((h,i)=>h.heroId!==data.comp.heroes[i].heroId))break;
-      Object.assign(team,data.comp);
-      if(Coach.current()?.r.c===team)render(true);
+      if(!team||!Array.isArray(data.comp.heroes)||team.heroes.length!==data.comp.heroes.length||
+        team.heroes.some((h,i)=>h.heroId!==data.comp.heroes[i]?.heroId))break;
+      if(data.guideOnly){
+        if(!SeasonBook.applyGuide(db,team,data.comp))break;
+      }else Object.assign(team,data.comp);
+      if(Coach.current()?.r.c===team||tab==='library'&&!Guide.active())renderList(boardNow());
       Guide.diagramReady(team);
+      Settings.refreshData();
       break;
     }
     case 'art':refreshArt(data);break;

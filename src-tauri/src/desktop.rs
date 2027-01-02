@@ -183,13 +183,18 @@ fn sync(app: AppHandle) {
         post(&app, "progress", "");
     });
 }
-fn fetch_diagram(app: AppHandle, id: String, version: String, set: u64) {
+fn fetch_strategy(app: AppHandle, id: String, version: String, set: u64, guide_only: bool) {
+    let part = if guide_only {
+        "运营攻略"
+    } else {
+        "攻略站位"
+    };
     let state = app.state::<StateRef>().inner().clone();
     if state.busy.swap(true, Ordering::SeqCst) {
-        post(&app, "toast", "正在同步资料，请稍后再加载站位");
+        post(&app, "toast", "正在同步资料，请稍后重试");
         return;
     }
-    post(&app, "progress", "加载攻略站位…");
+    post(&app, "progress", format!("加载{part}…"));
     thread::spawn(move || {
         low_priority();
         let active = state.lib.read().unwrap().clone();
@@ -198,7 +203,7 @@ fn fetch_diagram(app: AppHandle, id: String, version: String, set: u64) {
                 active["set"] == set && active["version"] == version,
                 "赛季资料已变化"
             );
-            let item = data::detail(&state.dir, &active, &id)?;
+            let item = data::detail(&state.dir, &active, &id, guide_only)?;
             let mut fresh = active.as_ref().clone();
             let team = fresh["comps"]
                 .as_array_mut()
@@ -217,7 +222,12 @@ fn fetch_diagram(app: AppHandle, id: String, version: String, set: u64) {
             let db = Arc::new(fresh);
             *current = db.clone();
             drop(current);
-            let _ = state.tx.send(Task::Library);
+            data::save_guide_cache(&state.dir, &db);
+            // A prose-only update cannot affect the reader. Preserve its
+            // tracking, the live board and the player's current drag.
+            if !guide_only {
+                let _ = state.tx.send(Task::Library);
+            }
             if crate::knowledge::sync(&state.dir, &db).is_ok() {
                 if let Ok(info) = crate::knowledge::summary(&state.dir, &db) {
                     post(&app, "knowledge", info);
@@ -230,17 +240,17 @@ fn fetch_diagram(app: AppHandle, id: String, version: String, set: u64) {
             Ok(comp) => post(
                 &app,
                 "strategyDetail",
-                json!({"comp":comp,"set":set,"version":version}),
+                json!({"comp":comp,"set":set,"version":version,"guideOnly":guide_only}),
             ),
             Err(e) => {
                 if let Some(until) = data::retry_at(&state.dir) {
                     post(
                         &app,
                         "syncIssue",
-                        json!({"retryAt":until,"scope":"diagram"}),
+                        json!({"retryAt":until,"scope":if guide_only { "guide" } else { "diagram" }}),
                     );
                 } else {
-                    post(&app, "toast", format!("加载站位失败 · {e}"));
+                    post(&app, "toast", format!("加载{part}失败 · {e}"));
                 }
             }
         }
@@ -513,11 +523,12 @@ fn route(app: AppHandle, msg: Value) -> Result<()> {
         }
         "strategyDetail" => {
             let id = id.filter(|id| data::valid_id(id)).context("阵容编号无效")?;
-            fetch_diagram(
+            fetch_strategy(
                 app.clone(),
                 id.to_owned(),
                 msg["version"].as_str().unwrap_or("").to_owned(),
                 msg["set"].as_u64().unwrap_or(0),
+                msg["guideOnly"] == true,
             );
         }
         "heroSource" => {

@@ -25,6 +25,32 @@ assert.notEqual(book.key('运营参考','','甲','https://a','19.2d'),book.key('
   const c={kind:'guide',compId:'71',strategyKey:'a'.repeat(64),strategyGuide:notes};
   const db={provider:'datatft',set:19,version:'19.2d',comps:[c]};
   assert.equal(book.guide(db,c),notes);
+  const noText={kind:'guide',compId:'72',name:'乙',heroes:[{heroId:'2',isCarry:true,position:'4,3'}]};
+  const part={...c,compId:'73',strategyGuide:{core:'已核对'}};
+  const conflict={...c,compId:'74',strategyRosterConflict:true};
+  const more={...db,comps:[c,noText,part,conflict,{kind:'roster',compId:'roster-4'}, {...c,imported:true}]};
+  assert.equal(book.coverageLabel(more),'运营攻略 2 / 4 套，其中 1 套仅有部分段落');
+  assert.deepEqual(book.coverage(more,part).missing,['开局条件','前期','中期','后期']);
+  assert.equal(book.coverage(more,conflict).conflict,true);
+  assert.equal(book.guide(more,conflict),null);
+  const blank={...c,strategyGuide:{mid:' '}};
+  assert.equal(book.guide({...db,comps:[blank]},blank),null);
+  assert.equal(book.coverageLabel({...more,provider:'other'}),'');
+  const reply={...noText,strategyGuide:notes,strategyKey:c.strategyKey,strategySync:{detail:12},
+    heroes:[{...noText.heroes[0],position:'1,1'}],steps:[{peopleNum:6}]};
+  for(const delta of [{name:'甲'},{kind:'roster'},{compId:'73'},{strategyKey:'bad'},{imported:true},{strategyRosterConflict:true},
+    {heroes:[{heroId:'2',isCarry:false}]},{heroes:[{heroId:'3',isCarry:true}]},{strategyGuide:{core:' '}}]){
+    assert.equal(book.applyGuide(more,noText,{...reply,...delta}),false);
+    assert.equal(noText.strategyGuide,undefined);
+  }
+  assert.equal(book.applyGuide(more,noText,reply),true);
+  assert.equal(noText.heroes[0].position,'4,3');
+  assert.equal(noText.steps,undefined);
+  assert.equal(book.coverageLabel(more),'运营攻略 3 / 4 套，其中 1 套仅有部分段落');
+  for(const delta of [{strategySync:{detail:9}},{strategyKey:'c'.repeat(64)},{strategyGuide:{...notes,core:'  '}}]){
+    assert.equal(book.applyGuide(more,noText,{...reply,...delta}),false);
+    assert.equal(noText.strategyGuide,notes);
+  }
   assert.equal(book.guide(db,{...c}),null);
   for(const delta of [{archive:{}},{imported:true},{kind:'roster'},{strategyKey:'stale'}]){
     const other={...c,...delta};

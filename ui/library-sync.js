@@ -12,7 +12,7 @@ const LibrarySync=(()=>{
     return 'DataTFT 暂时限制访问，'+day+time+' 后可重新同步。';
   }
   function diagram(){
-    const button=$('#guide button[data-do=strategyDetail]');
+    const button=$('#guide button[data-do=strategyDetail]')||$('#guide button[data-do=strategyNotes]');
     if(!button)return;
     const hint=$('#diagramStatus');
     button.disabled=!!phase||blocked();
@@ -65,7 +65,7 @@ const LibrarySync=(()=>{
       const delay=data.retryAt*1000-Date.now();
       if(delay>0&&delay<=86400000)retryAt=data.retryAt*1000;
     }
-    if(db&&!data?.silent)toast((data?.scope==='diagram'?'未能加载站位':'未能更新，继续使用本地阵容')+' · '+notice());
+    if(db&&!data?.silent)toast((data?.scope==='diagram'?'未能加载站位':data?.scope==='guide'?'未能补载攻略':'未能更新，继续使用本地阵容')+' · '+notice());
     checkRetry();
   }
   function progress(text){
@@ -87,12 +87,19 @@ const LibrarySync=(()=>{
       failed({message:'无法启动同步，请重新打开搭子。'});
     });
   }
-  function loadDiagram(id){
+  function loadDiagram(id,guideOnly=false){
     if(!db||phase||blocked())return;
-    progress('加载攻略站位…');
-    send('strategyDetail',{id,set:db.set,version:db.version},e=>{
+    const msg={id,set:db.set,version:db.version};
+    if(guideOnly){
+      const c=db.comps.find(c=>c.compId===id),status=SeasonBook.coverage(db,c);
+      if(!status||!status.missing.length||status.conflict||!c.heroes.every(h=>h.position))return;
+      msg.guideOnly=true;
+    }
+    const part=guideOnly?'运营攻略':'攻略站位';
+    progress('加载'+part+'…');
+    send('strategyDetail',msg,e=>{
       progress('');
-      toast('加载站位失败 · '+String(e));
+      toast('加载'+part+'失败 · '+String(e));
     });
   }
   function controls(disabled){

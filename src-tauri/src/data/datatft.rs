@@ -461,7 +461,7 @@ pub fn sync(dir: &Path, old: &V, status: impl Fn(String) + Sync) -> Result<V> {
     Ok(db)
 }
 
-pub fn detail(dir: &Path, db: &V, id: &str) -> Result<V> {
+pub fn detail(dir: &Path, db: &V, id: &str, guide_only: bool) -> Result<V> {
     ensure!(
         db["provider"] == PROVIDER && strategy_id(id),
         "攻略编号无效"
@@ -470,10 +470,17 @@ pub fn detail(dir: &Path, db: &V, id: &str) -> Result<V> {
         .iter()
         .find(|c| c["compId"] == id && c["kind"] == "guide")
         .context("当前榜单没有此攻略")?;
-    ensure!(
-        list(&c["heroes"]).iter().all(|h| h["position"].is_null()),
-        "该阵容已有站位"
-    );
+    if guide_only {
+        ensure!(
+            c["strategyRosterConflict"] != true && !guides::complete(c),
+            "攻略已齐全或阵容名单已变化，请核对阵容库"
+        );
+    } else {
+        ensure!(
+            list(&c["heroes"]).iter().all(|h| h["position"].is_null()),
+            "该阵容已有站位"
+        );
+    }
     let deadline = Instant::now() + SYNC_TIMEOUT;
     let client = client()?;
     let set = db["set"].as_u64().context("缺少赛季")?;
@@ -485,11 +492,29 @@ pub fn detail(dir: &Path, db: &V, id: &str) -> Result<V> {
         json!({"id":id.parse::<u64>()?}),
         deadline,
     )?;
-    let diagram = diagrams::parse(&raw, c, &cat, set)?;
+    merge_detail(db, c, &raw, &cat, guide_only)
+}
+
+// Reading a missing paragraph never replaces the board, augment gates,
+// opening plan or measured data. The source must still prove the entire team.
+fn merge_detail(db: &V, c: &V, raw: &V, cat: &Catalog, guide_only: bool) -> Result<V> {
+    let set = db["set"].as_u64().context("缺少赛季")?;
+    let patch = patch_for(set, db)?;
     let mut item = c.clone();
-    ensure!(diagrams::apply(&mut item, &diagram, &cat), "不能核对站位");
-    let patch = strval(&db["version"]);
-    if guides::from_detail(set, patch, &mut item, &raw, &cat) {
+    if !guide_only {
+        let diagram = diagrams::parse(raw, c, cat, set)?;
+        ensure!(diagrams::apply(&mut item, &diagram, cat), "不能核对站位");
+        item["diagram"] = diagram;
+    }
+    let matched = guides::from_detail(set, patch, &mut item, raw, cat);
+    if guide_only {
+        ensure!(matched, "攻略与当前阵容不符，请先同步阵容库");
+        ensure!(
+            item["strategyGuide"].is_object() && item["strategyGuide"] != c["strategyGuide"],
+            "来源暂无可补充的运营攻略"
+        );
+    }
+    if matched {
         guides::record(
             &mut item,
             set,
@@ -499,13 +524,49 @@ pub fn detail(dir: &Path, db: &V, id: &str) -> Result<V> {
             true,
         );
     }
-    item["diagram"] = diagram;
     Ok(item)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "online single guide check against an isolated, previously synchronized directory"]
+    fn online_single_guide() -> Result<()> {
+        let dir = PathBuf::from(
+            std::env::var_os("BUDDY_DATATFT_SYNC").context("dedicated sync directory")?,
+        );
+        let mut db = super::super::load(&dir).context("先在隔离目录完成同步")?;
+        let comp = db["comps"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|c| {
+                c["kind"] == "guide"
+                    && guides::complete(c)
+                    && list(&c["heroes"]).iter().all(|h| h["position"].is_string())
+            })
+            .context("缺少带站位的完整攻略")?;
+        let id = strval(&comp["compId"]).to_owned();
+        comp["strategyGuide"]["late"] = json!("");
+        let original = comp.clone();
+        let actual = detail(&dir, &db, &id, true)?;
+        ensure!(guides::complete(&actual), "未读到完整攻略");
+        ensure!(
+            super::super::same_fields(
+                &original,
+                &actual,
+                &["strategyGuide", "strategyKey", "strategySync"]
+            ),
+            "补载改动了原阵容"
+        );
+        println!(
+            "{} · 已补全攻略，站位和其他字段不变",
+            strval(&actual["name"])
+        );
+        Ok(())
+    }
 
     #[test]
     #[ignore = "online DataTFT sync to an isolated directory without artwork downloads"]
@@ -515,7 +576,10 @@ mod tests {
         );
         let old = super::super::load(&dir).unwrap_or(V::Null);
         let db = sync(&dir, &old, |s| println!("{s}"))?;
-        println!("unchanged content: {}", super::super::same_library(&old, &db));
+        println!(
+            "unchanged content: {}",
+            super::super::same_library(&old, &db)
+        );
         let guides: Vec<_> = list(&db["comps"])
             .iter()
             .filter(|c| c["kind"] == "guide")
@@ -887,6 +951,27 @@ mod tests {
             .find(|c| c["compId"] == "16432")
             .unwrap();
         let entry = raw("strategies/16432.json")?;
+        let repaired = merge_detail(&db, original, &entry, &cat, true)?;
+        assert!(guides::complete(&repaired));
+        assert!(super::super::same_fields(
+            original,
+            &repaired,
+            &["strategyGuide", "strategyKey", "strategySync"]
+        ));
+        let mut missing = repaired.clone();
+        missing["strategyGuide"]["late"] = json!("");
+        let filled = merge_detail(&db, &missing, &entry, &cat, true)?;
+        assert_eq!(filled["strategyGuide"], repaired["strategyGuide"]);
+        assert!(merge_detail(&db, &filled, &entry, &cat, true).is_err());
+        let mut empty = entry.clone();
+        for field in ["core", "open", "earlyDesc", "midDesc", "finalDesc"] {
+            empty[field] = V::Null;
+        }
+        assert!(merge_detail(&db, original, &empty, &cat, true).is_err());
+        assert!(merge_detail(&db, &missing, &empty, &cat, true).is_err());
+        let mut conflict = original.clone();
+        conflict["strategyRosterConflict"] = json!(true);
+        assert!(merge_detail(&db, &conflict, &entry, &cat, true).is_err());
         for (k, bad) in [
             ("season", json!(18)),
             ("set", json!(18)),
@@ -905,6 +990,7 @@ mod tests {
         ] {
             let mut attack = entry.clone();
             attack[k] = bad;
+            assert!(merge_detail(&db, &missing, &attack, &cat, true).is_err());
             let mut c = original.clone();
             assert!(
                 !guides::from_detail(season, "19.2d", &mut c, &attack, &cat),

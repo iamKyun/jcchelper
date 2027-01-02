@@ -789,7 +789,7 @@ const Settings=(()=>{
     if(db){
       const scope=document.createElement('span');
       scope.textContent=db.provider==='datatft'
-        ?'近 7 天 · 宗师及以上　攻略 '+db.comps.filter(c=>c.kind==='guide').length+' 套 · 统计阵容 '+db.comps.filter(c=>c.kind==='roster').length+' 套'
+        ?['近 7 天 · 宗师及以上',SeasonBook.coverageLabel(db),'统计阵容 '+db.comps.filter(c=>c.kind==='roster').length+' 套'].filter(Boolean).join('　')
         :'共 '+db.comps.length+' 套';
       status.append(scope);
     }

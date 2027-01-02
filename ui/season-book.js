@@ -40,11 +40,44 @@ const SeasonBook=(()=>{
   }
   // The library owns identity and version. An imported or saved copy may
   // have the same title or even carry extra fields copied from a guide.
+  function published(db,c){
+    return db?.provider==='datatft'&&String(db.version).startsWith(db.set+'.')&&
+      c?.kind==='guide'&&!c.archive&&!c.imported&&!!db.comps?.includes(c);
+  }
+  function verifiedNotes(c){
+    if(!c||c.strategyRosterConflict||!/^[0-9a-f]{64}$/.test(c.strategyKey||''))return null;
+    const notes=c.strategyGuide;
+    return fields.some(([key])=>typeof notes?.[key]==='string'&&notes[key].trim())?notes:null;
+  }
   function guide(db,c){
-    if(db?.provider!=='datatft'||!String(db.version).startsWith(db.set+'.')||
-       c?.kind!=='guide'||c.archive||c.imported||!db.comps?.includes(c)||
-       !/^[0-9a-f]{64}$/.test(c.strategyKey||''))return null;
-    return c.strategyGuide||null;
+    return published(db,c)?verifiedNotes(c):null;
+  }
+  function coverage(db,c){
+    if(!published(db,c))return null;
+    const notes=verifiedNotes(c);
+    const missing=fields.filter(([key])=>typeof notes?.[key]!=='string'||!notes[key].trim()).map(([,name])=>name);
+    return {present:!!notes,missing,conflict:c.strategyRosterConflict===true};
+  }
+  function coverageLabel(db){
+    const list=(db?.comps||[]).map(c=>coverage(db,c)).filter(Boolean);
+    if(!list.length)return '';
+    const ready=list.filter(c=>c.present),partial=ready.filter(c=>c.missing.length).length;
+    return '运营攻略 '+ready.length+' / '+list.length+' 套'+(partial?'，其中 '+partial+' 套仅有部分段落':'');
+  }
+  function applyGuide(db,c,next){
+    if(!published(db,c)||c.strategyRosterConflict||!next||c.compId!==next.compId||c.name!==next.name||
+       c.gameCode!==next.gameCode||c.kind!==next.kind||next.archive||next.imported||next.strategyRosterConflict||
+       !Array.isArray(next.heroes)||!Array.isArray(c.heroes)||c.heroes.length!==next.heroes.length||
+       c.heroes.some((h,i)=>!next.heroes[i]||h.heroId!==next.heroes[i].heroId||h.isCarry!==next.heroes[i].isCarry)||
+       c.strategyKey&&c.strategyKey!==next.strategyKey||!verifiedNotes(next))return false;
+    // A delayed response must not erase a previously displayed paragraph.
+    const old=guide(db,c);
+    if(fields.some(([key])=>old?.[key]&&(typeof next.strategyGuide[key]!=='string'||!next.strategyGuide[key].trim())))return false;
+    const last=c.strategySync?.detail;
+    if(last&&!(next.strategySync?.detail>=last))return false;
+    const {strategyGuide,strategySync,strategyKey}=next;
+    Object.assign(c,{strategyGuide,strategySync,strategyKey});
+    return true;
   }
   function paragraphs(body){
     const notes={};
@@ -71,6 +104,6 @@ const SeasonBook=(()=>{
     });
     return rows.length?'<dl class="guideNotes">'+rows.join('')+'</dl>':'';
   }
-  return {groups,canEdit,caption,key,guideSource,guide,paragraphs,guidePhase,guideHTML};
+  return {groups,canEdit,caption,key,guideSource,guide,coverage,coverageLabel,applyGuide,paragraphs,guidePhase,guideHTML};
 })();
 if(typeof module!=='undefined')module.exports=SeasonBook;

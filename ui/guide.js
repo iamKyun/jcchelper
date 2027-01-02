@@ -29,6 +29,19 @@ const Guide=(()=>{
       '<small id="diagramStatus" class="smallnote" role="status"></small>';
     return '<p class="smallnote">这组对局只统计了阵容，未提供站位。</p>';
   }
+  function guideCommentary(c,notes){
+    const status=SeasonBook.coverage(db,c);
+    if(!status)return '';
+    const content=section('运营攻略','DataTFT')+notes;
+    if(!status.missing.length)return content;
+    if(status.conflict)return content+'<p class="smallnote">榜单和原攻略的名单有出入，暂不引用这套攻略。</p>';
+    const diagram=c.heroes.every(h=>h.position);
+    if(!diagram)return notes?content:content+'<p class="smallnote">加载攻略站位时，会一并核对运营文字。</p>';
+    const label=status.present?'缺少'+status.missing.join('、'):'暂未同步到攻略正文';
+    return content+'<div class="guideRetry"><span class="smallnote">'+label+'</span>'+
+      action('strategyNotes','refresh','仅补载这套阵容的 DataTFT 攻略',c.compId,'outline',null,'补载攻略')+
+      '<small id="diagramStatus" class="smallnote" role="status"></small></div>';
+  }
   function diagramReady(team){
     if(selected!==team.compId||tab!=='library'||current()!==team)return;
     lastData=null;
@@ -200,7 +213,7 @@ const Guide=(()=>{
     const active=playing?Coach.current():null;
     const routeKey=active?JSON.stringify([active.play.adjustment,active.play.adapt?.seek,active.play.tempo.roll,active.route.target,active.route.focus,!!active.play.tempo.purchase]):'';
     const saved=Roster.source(c);
-    const key=JSON.stringify([artRev,playing,currentPhase,c.compId,Mains.has(c),Mains.pinned(c),c.archive?.updated,saved?.archive.updated,b.lock,b.units,!!b.shop.length,b.traits,b.economy.level,Season.forComp(c,b),b.tours,
+    const key=JSON.stringify([artRev,playing,currentPhase,commentary,c.compId,Mains.has(c),Mains.pinned(c),c.archive?.updated,saved?.archive.updated,b.lock,b.units,!!b.shop.length,b.traits,b.economy.level,Season.forComp(c,b),b.tours,
       c.archive?.favorite,c.archive?.pinned]);
     if(!fresh&&lastView===key&&lastData===db){
       if(playing){
@@ -283,7 +296,7 @@ const Guide=(()=>{
         traitsHTML(c,b,true)+(c.conditions.length?'<div class="guideFlag">需强化　'+esc(requirements(c))+'</div>':'')+
         (chase.length?'<div class="guideFlag">追三星　'+esc(names(chase))+'</div>':'')+'</div>'+
         '<div class="guideColumns"><div class="guidePlay">'+Roster.notes(c,section)+
-        (notes?section('运营攻略','DataTFT')+notes:'')+missions(c,b,active)+(c.archive&&(!c.archive.carry||Season.blueprint95(db,c))?'':section('运营思路','本地推算',true)+'<div id="compRoute">'+planHint(c,b,playing,opening)+'</div>')+
+        guideCommentary(c,notes)+missions(c,b,active)+(c.archive&&(!c.archive.carry||Season.blueprint95(db,c))?'':section('运营思路','本地推算',true)+'<div id="compRoute">'+planHint(c,b,playing,opening)+'</div>')+
         (c.imported?'':c.steps?.length?section('过渡与变阵','对局样本')+'<div id="stage"></div>':
           opening?section(opening.ids.length+' 人口过渡','DataTFT 攻略示意')+grid(c.opening):'')+'</div>'+
         '<div class="guideBuild">'+(c.archive?Roster.positions(c,section,grid,equipment):c.imported?'':section('成型站位','DataTFT')+guideBoard(c)+equipment(c,units))+

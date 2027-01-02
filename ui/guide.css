@@ -30,6 +30,9 @@
 /* Identical, selectable commentary in the library and the season index. */
 .guideNotes {margin:0;line-height:1.75;font-size:13px;color:var(--text);user-select:text;overflow-wrap:anywhere}
 .sourceRow .guideNotes {margin-top:9px}
+.guideRetry {margin-top:9px;display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px}
+.guideRetry button {flex:none}
+.guideRetry #diagramStatus:not(:empty) {flex:1 0 100%;margin:0;overflow-wrap:anywhere}
 .guideNotes dt {color:var(--light);font-weight:600}
 .guideNotes dd {margin:0;min-width:0}
 .guideNotes .guidePoint+.guidePoint {margin-top:8px}

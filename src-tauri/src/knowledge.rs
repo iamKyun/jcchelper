@@ -448,11 +448,8 @@ fn generate() -> Result<()> {
     let n = sync(dir, &lib)?;
     let head = summary(dir, &lib)?;
     println!(
-        "facts {n}, guides {}",
-        list(&head["entries"])
-            .iter()
-            .filter(|r| r["source"] == "本地推算")
-            .count()
+        "facts {n}, DataTFT guides {}",
+        head["counts"][GUIDE_SOURCE].as_u64().unwrap_or_default()
     );
     ensure!(
         !list(&search(dir, s(&lib["version"]), "凯尔")?).is_empty(),

@@ -158,6 +158,8 @@ cargo test --release --locked --offline --manifest-path src-tauri/Cargo.toml rea
 
 **商店与合星**　常规 Rust 测试包含 `overlay::rolling_checks` 和 `reader::tracking::tests`，分别核对停手线、重复来牌与买后直接合星。在配齐原生 PC 样本及简体中文 OCR 后运行 `cargo test --release --locked --manifest-path src-tauri/Cargo.toml reader::shop::tests::native_slots_and_async_names -- --ignored --nocapture`。该项只测离线卡槽、缺字补读与过期丢弃，不能代替实战显示延迟。
 
+**单套补载**　设置 `BUDDY_DATATFT_SYNC` 为独立的测试资料目录。用 `cargo test --release --locked --manifest-path src-tauri/Cargo.toml data::datatft::tests::online_guides -- --ignored --nocapture` 同步，确认有内容完整的攻略后，改用 `data::datatft::tests::online_single_guide`。后者在内存移除一段文字，再向 DataTFT 请求这套资料，断言补回时不改站位和其他字段。不要使用安装目录里的个人资料。用 `node tests/season-book.cjs` 和 `node tests/library-sync.cjs` 检查计数、错版本、缺段、重复点击和限流恢复。
+
 **商店快读和本机绘制**　用 `python tools/vision/test_shop_timing.py` 检查重复格、换店、补字、图像复用和过期回执。用 `python tools/vision/shop_timing.py --records 单局.jsonl --budget-ms 100` 汇总启用诊断时保存的本机记录。100 毫秒只作示例，实战是否在下次刷新前提醒仍需独立的录像标注。
 
 **侦察与复盘**　用 `node tests/scouting.cjs` 检查自愿切盘、无效回合、备战倒计时和未知身份。`node tests/position-study.cjs 路径/library.json` 使用本机资料验证六边格、换边与挡路，几何结果不表示实际胜负。用 `node tests/decision.cjs` 和 `node tests/review-settlement.cjs` 验证两种运营目标的花费、反馈和名次补录。

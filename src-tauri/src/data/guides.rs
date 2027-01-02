@@ -244,6 +244,12 @@ pub(super) fn record(c: &mut V, set: u64, patch: &str, source: i64, now: i64, su
     }
 }
 
+pub(super) fn complete(c: &V) -> bool {
+    FIELDS
+        .iter()
+        .all(|(name, _)| !strval(&c["strategyGuide"][*name]).trim().is_empty())
+}
+
 pub(super) fn verified(c: &V, stamp: &str) -> Option<V> {
     (c["strategyKey"] == stamp)
         .then(|| clean(&c["strategyGuide"], false))
