@@ -78,7 +78,7 @@ impl Palette {
             let mut hits = 0;
             for dx in [last - 6, last - 3, last] {
                 let u = (x + w).checked_sub(b.width * dx / 1000)?;
-                if u <= right + b.width / 500 {
+                if u < right + b.width / 500 {
                     break;
                 }
                 for v in [h / 3, h / 2, 2 * h / 3] {

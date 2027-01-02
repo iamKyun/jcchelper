@@ -307,9 +307,15 @@ fn stroke_box(b: &Pixels, area: super::super::Region) -> Option<Rect> {
         return None;
     }
     let mut right = left;
+    let mut separator = None;
     for (u, _) in dense {
         if u - right > b.width / 260 {
-            return None;
+            // A middle dot may be too faint to survive thresholding.
+            // Preserve one half-width gap and BOTH pieces of the title.
+            if u - right > b.width / 180 || separator.is_some() {
+                return None;
+            }
+            separator = Some((right, u));
         }
         right = u;
     }
@@ -329,6 +335,12 @@ fn stroke_box(b: &Pixels, area: super::super::Region) -> Option<Rect> {
     end += usize::from(end < h && rows[end] != 0);
     if t == 0 || end - t < b.width / 210 || z - a < b.width / 210 {
         return None;
+    }
+    if let Some((before, after)) = separator {
+        let height = end - t;
+        if z - a < height * 5 || before - a < height || z - after < height {
+            return None;
+        }
     }
     Some(Rect {
         x: x + a,
@@ -501,4 +513,21 @@ fn glint_retry_never_trims_a_second_word_or_a_dealing_title() {
         }
     }
     assert!(read(&data).is_none());
+
+    // A separator in a long title must retain all strokes, including
+    // the ones after the gap. Two gaps or a detached tail are ambiguous.
+    let title = |ranges: &[std::ops::Range<usize>]| {
+        let mut text = vec![0u8; stride * height];
+        for u in ranges.iter().cloned().flatten() {
+            for v in 5..19 {
+                point(&mut text, u, v);
+            }
+        }
+        read(&text)
+    };
+    let r = title(&[8..53, 60..120]).unwrap();
+    assert_eq!((r.x, r.w, r.h), (8, 112, 14));
+    assert!(title(&[8..53, 60..81, 88..120]).is_none());
+    assert!(title(&[8..101, 108..111]).is_none());
+    assert!(title(&[8..24, 31..49]).is_none());
 }
