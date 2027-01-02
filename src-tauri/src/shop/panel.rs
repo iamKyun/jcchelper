@@ -38,6 +38,17 @@ impl Palette {
         matches.next().is_none().then_some(first)
     }
 
+    // A failed title can ask for evidence closer to the text. Do not
+    // slide across the whole card or vote past a conflicting panel.
+    pub(in crate::reader) fn beside_title(
+        &self,
+        b: &Pixels,
+        area: super::Region,
+        right: usize,
+    ) -> Option<u8> {
+        self.sample(b, area, right, &[9, 18, 30])
+    }
+
     pub(in crate::reader) fn read(
         &self,
         b: &Pixels,
@@ -45,28 +56,44 @@ impl Palette {
         slot: usize,
         band: bool,
     ) -> Option<u8> {
-        let colors = self.colors?;
-        if colors.is_empty() || !(1280..=1920).contains(&b.width) {
+        self.sample(b, name_region(true, Some(rail), slot, band), 0, &[9])
+    }
+
+    fn sample(
+        &self,
+        b: &Pixels,
+        area: super::Region,
+        right: usize,
+        insets: &[usize],
+    ) -> Option<u8> {
+        if self.colors?.is_empty() || !(1280..=1920).contains(&b.width) {
             return None;
         }
-        let (x, y, w, h) = name_region(true, Some(rail), slot, band).bounds(b);
-        // Nine samples between a short title and the price. Long text, a
-        // highlight, or the cursor can interrupt a panel. Never fill gaps.
-        let mut price = None;
-        let mut hits = 0;
-        for v in [h / 3, h / 2, 2 * h / 3] {
-            for dx in [3, 6, 9] {
-                let px = x + w - b.width * dx / 1000;
-                if let Some(p) = self.price(rgb(b, px, y + v)) {
-                    if price.is_some_and(|other| other != p) {
-                        return None;
+        let (x, y, w, h) = area.bounds(b);
+        // Each inset tests nine pixels to the right of the text. One must
+        // yield eight votes. A conflicting price anywhere vetoes the read.
+        let mut seen = None;
+        let mut confirmed = false;
+        for &last in insets {
+            let mut hits = 0;
+            for dx in [last - 6, last - 3, last] {
+                let u = (x + w).checked_sub(b.width * dx / 1000)?;
+                if u <= right + b.width / 500 {
+                    break;
+                }
+                for v in [h / 3, h / 2, 2 * h / 3] {
+                    if let Some(p) = self.price(rgb(b, u, y + v)) {
+                        if seen.is_some_and(|value| value != p) {
+                            return None;
+                        }
+                        hits += 1;
+                        seen = Some(p);
                     }
-                    price = Some(p);
-                    hits += 1;
                 }
             }
+            confirmed |= hits >= 8;
         }
-        price.filter(|_| hits >= 8)
+        seen.filter(|_| confirmed)
     }
 }
 
@@ -135,8 +162,36 @@ mod tests {
         assert_eq!(sample(&data, 0), None);
         assert_eq!(sample(&data, 1), Some(5));
         assert_eq!(sample(&data, 2), None);
+        let near = |bytes: &[u8], right| {
+            palette.beside_title(
+                &Pixels {
+                    data: bytes,
+                    width,
+                    height,
+                    stride,
+                    bgra: true,
+                },
+                name_region(true, Some(rail), 1, true),
+                right,
+            )
+        };
+        assert_eq!(near(&data, x + 24), Some(5));
+        assert_eq!(near(&data, x + w - 2), None);
+        // A uniformly masked far edge still leaves a distinct panel near
+        // the text. A contradictory pixel in either sample vetoes it.
+        let mut masked = data.clone();
+        for v in y..y + h {
+            let p = v * stride;
+            masked[p + (x + w - 16) * 4..p + (x + w) * 4].fill(0);
+        }
+        assert_eq!(sample(&masked, 1), None);
+        assert_eq!(near(&masked, x + 24), Some(5));
+        let adjacent = (y + h / 2) * stride + (x + w - width * 24 / 1000) * 4;
+        masked[adjacent..adjacent + 3].copy_from_slice(&[89, 0, 99]);
+        assert_eq!(near(&masked, x + 24), None);
         let pt = (y + h / 2) * stride + (x + w - width * 3 / 1000) * 4;
         data[pt..pt + 3].copy_from_slice(&[89, 0, 99]);
+        assert_eq!(near(&data, x + 24), None);
         assert_eq!(sample(&data, 1), None);
     }
 }

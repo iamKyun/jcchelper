@@ -284,7 +284,125 @@ fn read_title(
     None
 }
 
+// A bright sparkle on a moving panel can stretch a short name to the
+// price column. Keep a single compact run of strokes. Never remove a
+// second run, a letter at the left edge or a clipped first line.
+fn stroke_box(b: &Pixels, area: super::super::Region) -> Option<Rect> {
+    let (x, y, w, h) = area.bounds(b);
+    if w > 192 || !(10..=48).contains(&h) {
+        return None;
+    }
+    let mut cols = [0u8; 192];
+    let mut marks = [0u64; 192];
+    let ink = |u, v| shop::name_light(b, x + u, y + v) >= 175;
+    for (u, col) in cols[..w].iter_mut().enumerate() {
+        for v in 0..h {
+            marks[u] |= u64::from(ink(u, v)) << v;
+        }
+        *col = marks[u].count_ones() as u8;
+    }
+    let mut dense = cols[..w].iter().enumerate().filter(|(_, n)| **n >= 3);
+    let (left, _) = dense.next()?;
+    if left > w / 6 {
+        return None;
+    }
+    let mut right = left;
+    for (u, _) in dense {
+        if u - right > b.width / 260 {
+            return None;
+        }
+        right = u;
+    }
+    let a = left - usize::from(left > 0 && cols[left - 1] >= 2);
+    let z = right + 1 + usize::from(right + 1 < w && cols[right + 1] >= 2);
+    let mut rows = [0u8; 48];
+    for &column in &marks[a..z] {
+        let mut bits = column;
+        while bits != 0 {
+            rows[bits.trailing_zeros() as usize] += 1;
+            bits &= bits - 1;
+        }
+    }
+    let mut t = rows[..h].iter().position(|&n| n >= 3)?;
+    let mut end = rows[..h].iter().rposition(|&n| n >= 3)? + 1;
+    t -= usize::from(t > 0 && rows[t - 1] != 0);
+    end += usize::from(end < h && rows[end] != 0);
+    if t == 0 || end - t < b.width / 210 || z - a < b.width / 210 {
+        return None;
+    }
+    Some(Rect {
+        x: x + a,
+        y: y + t,
+        w: z - a,
+        h: end - t,
+        pc_width: Some(b.width),
+    })
+}
+
 impl super::Local {
+    pub(super) fn retry_glints(
+        &mut self,
+        b: &Pixels,
+        original: Option<Rect>,
+        strip: &mut shop::Strip,
+        slot: usize,
+        band: bool,
+        keys: &[(String, String)],
+    ) -> bool {
+        let Some(rail) = strip.rail else { return false };
+        if !(1280..=1920).contains(&b.width) || strip.empty[slot] || rail.labels_cut() {
+            return false;
+        }
+        let (Some(roster), Some(Some(net))) = (&self.roster, self.names.get_mut()) else {
+            return false;
+        };
+        let area = shop::name_region(true, Some(rail), slot, band);
+        let Some(rect) = stroke_box(b, area) else {
+            return false;
+        };
+        // The ordinary path already tested the unmodified mask. Only a
+        // single glyph can gain new evidence from an extra panel sample.
+        let reread = original != Some(rect) || square_pc_title(rect);
+        if !reread && rect.w < rect.h * 5 {
+            return false;
+        }
+        let Some(price) = self.palette.beside_title(b, area, rect.x + rect.w) else {
+            return false;
+        };
+        let candidate = if reread {
+            confirmed_title(net, b, rect, roster)
+        } else {
+            None
+        };
+        let candidate = candidate.or_else(|| {
+            // A faint stroke can shrink a long name by one scanline. Both
+            // masks and the original absolute character width must agree.
+            if rect.w < rect.h * 5 || rect.y == 0 {
+                return None;
+            }
+            confirmed_title(
+                net,
+                b,
+                Rect {
+                    y: rect.y - 1,
+                    h: rect.h + 1,
+                    ..rect
+                },
+                roster,
+            )
+        });
+        let Some(id) = candidate else { return false };
+        if self.palette.confirms(&id, Some(price)) != Some(true)
+            || square_pc_title(rect)
+                && !keys.iter().any(|(s, k)| k == &id && s.chars().count() == 1)
+        {
+            return false;
+        }
+        strip.ids[slot] = Some(id);
+        strip.guard_nameplate(b, band, slot);
+        true
+    }
+
     pub(super) fn shop_title(
         &mut self,
         b: &Pixels,
@@ -335,4 +453,52 @@ impl super::Local {
         }
         false
     }
+}
+
+#[cfg(test)]
+#[test]
+fn glint_retry_never_trims_a_second_word_or_a_dealing_title() {
+    use super::super::Region;
+    let (width, height) = (1920, 22);
+    let stride = width * 4 + 8;
+    let area = Region(0, 0, 76, 1000);
+    let mut data = vec![0u8; stride * height];
+    let read = |bytes: &[u8]| {
+        stroke_box(
+            &Pixels {
+                data: bytes,
+                width,
+                height,
+                stride,
+                bgra: false,
+            },
+            area,
+        )
+    };
+    let point = |data: &mut [u8], x: usize, y: usize| {
+        let p = y * stride + x * 4;
+        data[p..p + 3].fill(235);
+    };
+    for v in 5..20 {
+        for u in (6..20).chain(23..37) {
+            point(&mut data, u, v);
+        }
+    }
+    point(&mut data, 124, 2);
+    point(&mut data, 101, 18);
+    let r = read(&data).unwrap();
+    assert_eq!((r.x, r.y, r.w, r.h), (6, 5, 31, 15));
+    let mut moving = data.clone();
+    for v in 0..5 {
+        for u in 6..20 {
+            point(&mut moving, u, v);
+        }
+    }
+    assert!(read(&moving).is_none());
+    for v in 5..20 {
+        for u in 70..80 {
+            point(&mut data, u, v);
+        }
+    }
+    assert!(read(&data).is_none());
 }

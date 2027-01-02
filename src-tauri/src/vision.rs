@@ -288,7 +288,7 @@ fn decode(data: &[f32], chars: &[String]) -> Result<String> {
     Ok(normalize(&text))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Rect {
     x: usize,
     y: usize,
@@ -433,12 +433,16 @@ impl Local {
             if strip.ids[i].is_some() || strip.guarded(i) {
                 continue;
             }
-            let Some(rect) = title(b, strip.pc, strip.rail, i, band) else {
-                continue;
-            };
-            if self.shop_title(b, rect, strip, i, band, keys) || band || square_pc_title(rect) {
+            let rect = title(b, strip.pc, strip.rail, i, band);
+            if rect.is_some_and(|r| self.shop_title(b, r, strip, i, band, keys))
+                || self.retry_glints(b, rect, strip, i, band, keys)
+                || band
+            {
                 continue;
             }
+            let Some(rect) = rect.filter(|r| !square_pc_title(*r)) else {
+                continue;
+            };
             let slot = &mut strip.ids[i];
             let key = title_key(b, rect);
             if let Some((_, remembered)) = self.titles.iter().find(|(k, _)| *k == key) {

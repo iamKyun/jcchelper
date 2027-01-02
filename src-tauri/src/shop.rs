@@ -733,6 +733,16 @@ mod tests {
                 let second = reader.quick_probe(&band, true, &queue);
                 assert!(!second.filled);
                 assert!(reader.fast.pending.is_some());
+                // A newly clipped full frame invalidates even a perfect
+                // match with the previous cached strip and its OCR job.
+                reader.cache.obscured_shop = true;
+                let skipped = reader.quick_probe(&band, true, &queue);
+                assert!(!skipped.filled && !skipped.strip.fully_read());
+                assert!(skipped.strip.names().is_empty() && skipped.strip.gold.is_none());
+                assert!(reader.fast.pending.is_none() && reader.fast.last.is_empty());
+                reader.cache.obscured_shop = false;
+                let visible = reader.quick_probe(&band, true, &queue);
+                assert!(!visible.filled && reader.fast.pending.is_some());
                 reader.suspend_for_replay();
                 assert!(reader.cache.data.replay);
                 assert!(reader.fast.pending.is_none() && reader.fast.last.is_empty());
