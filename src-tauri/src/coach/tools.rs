@@ -13,6 +13,7 @@ use std::{
 mod datatft;
 mod markers;
 mod plans;
+mod rationale;
 mod recovery;
 mod tempo;
 mod traits;
@@ -1777,6 +1778,7 @@ impl Snapshot {
             "先处理强化选项"
         );
         let selected = self.plan_timing(a.plan.as_deref(), &a.action)?;
+        let mut spent = 0;
         let title = match a.action.as_str() {
             "deploy" => {
                 ensure!(
@@ -1793,6 +1795,7 @@ impl Snapshot {
                     count == 1 && b.gold.is_some_and(|gold| self.funds().spend(gold, cost)),
                     "买牌数量或预算不符"
                 );
+                spent = cost;
                 format!("拿下{target} · {cost} 金")
             }
             "roll" => {
@@ -1821,21 +1824,22 @@ impl Snapshot {
                 }
                 let gold = b.gold.context("金币未知")?;
                 let timing = selected.or(b.timing.as_ref());
-                let (max, left) = self
+                let (max, _) = self
                     .roll_plan_for(gold, timing)
                     .context("刷新目标或费用未知")?;
                 ensure!(
                     target.is_empty() && count > 0 && count <= max,
                     "刷新超出预算"
                 );
+                spent = count * 2;
                 if let Some(t) = timing {
                     format!(
                         "最多 D {count} 次找{} · {} 金停",
                         self.name(&t.id),
-                        gold - count * 2
+                        gold - spent
                     )
                 } else {
-                    format!("最多刷新 {count} 次 · 留 {left} 金")
+                    format!("最多刷新 {count} 次 · 留 {} 金", gold - spent)
                 }
             }
             "level" => {
@@ -1851,6 +1855,7 @@ impl Snapshot {
                             .is_some_and(|gold| self.funds().spend(gold, cost + keep)),
                     "升级条件不符"
                 );
+                spent = cost;
                 format!("升到 {} 级 · 约 {cost} 金", lvl + 1)
             }
             "pivot" => {
@@ -1902,6 +1907,7 @@ impl Snapshot {
                 ));
             }
         }
+        let reason = self.checked_reason(&a.action, spent, reason);
         Ok(format!("{title}\n{reason}"))
     }
 }

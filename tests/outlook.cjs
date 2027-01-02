@@ -195,8 +195,30 @@ function regressions(){
   assert.equal(P.samePace(db,run('level'),'升到 9 级 · 约 12 金'),false);
   const brief=story(reduced,title);
   assert.match(brief.compare,/56 金.*6 金/);
-  assert.match(brief.why,/刷 1 次.*52 金/);
+  assert.match(brief.why,/如果刷 1 次.*见到目标.*预留买牌钱.*52 金/);
   assert.match(brief.next,/56 金/);
+  const reducedStory=reason=>P.brief(db,{...reduced,outlook:O.build(db,reduced)},
+    {hud:P.hudPlan(db,reduced,title),phase:'AI 已复核',title,line:title,reason});
+  for(const reason of ['现在连续刷五次再升九，搜到两星为止。','先花 2 金，到 56 金停手。']){
+    const detail=reducedStory(reason);
+    assert.equal(detail.why,brief.why);
+    assert.equal(detail.next,brief.next);
+    assert.doesNotMatch(JSON.stringify(detail),/五次|升九/);
+  }
+  const observation='前排只差一张，见牌就停。';
+  assert.equal(reducedStory(observation).why,observation);
+  const buy=run('buy',{hp:28,gold:85,shop:['4558'],bench:[],augments:['30009']});
+  const review=reason=>P.brief(db,buy,{phase:'AI 已复核',line:'拿下凯尔 · 4 金',title:'拿下凯尔 · 4 金',
+    shopHero:'4558',reason});
+  for(const reason of ['买后剩 81 金，仍能守住投资的 80 金。','现在连续刷五次再升九，搜到两星为止。']){
+    const detail=review(reason);
+    assert.match(detail.why,/本店已有主力/);
+    assert.match(detail.compare,/81 金.*80 金/);
+    assert.match(detail.next,/确认凯尔/);
+    assert.doesNotMatch(detail.why,/五次|升九|81 金|80 金/);
+  }
+  const explanation='主力已经有合适的装备，刷新会错过这张。';
+  assert.equal(review(explanation).why,explanation);
   assert.equal(JSON.stringify(t),initial);
   const original=O.build(db,t);
   for(const patch of [{quest:{}},{swap:{}},{b:{...t.b,opponent:true}},{b:{...t.b,replay:true}},

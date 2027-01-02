@@ -14,6 +14,55 @@ fn make(input: Value) -> Result<tools::Tools> {
     )
 }
 #[test]
+fn checked_action_cannot_carry_an_extra_spend_in_its_explanation() -> Result<()> {
+    tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+        let mut input = board();
+        input["level"] = json!(8);
+        input["hp"] = json!(28);
+        input["gold"] = json!(85);
+        input["augments"] = json!(["30009"]);
+        let buy = make(input.clone())?;
+        let answer = buy.finish(r#"{"action":"buy","target":"凯尔","reason":"现在连续刷五次再升九，搜到两星为止。"}"#).await?;
+        assert!(answer.starts_with("拿下凯尔 · 4 金\n"));
+        assert!(answer.contains("剩 81 金") && answer.contains("投资的 80 金"));
+        assert!(!answer.contains(['刷','搜','升']));
+        for reason in ["主力已有合适装备，刷新会错过这张。", "先不刷，买后核对星级和备战席。"] {
+            let raw = json!({"action":"buy","target":"凯尔","reason":reason});
+            assert_eq!(buy.finish(&raw.to_string()).await?, format!("拿下凯尔 · 4 金\n{reason}"));
+        }
+        let hold = buy.finish(r#"{"action":"hold","reason":"先花钱升人口。"}"#).await?;
+        assert!(hold.starts_with("先留钱，不刷新\n"));
+        assert!(hold.contains("80 金还差") && !hold.contains("先花钱"));
+
+        input["gold"] = json!(45);
+        input["shop"] = json!([]);
+        input["augments"] = json!([]);
+        let plain = make(input.clone())?.finish(r#"{"action":"roll","amount":1,"reason":"还可以再刷五次。"}"#).await?;
+        assert!(plain.starts_with("最多刷新 1 次 · 留 43 金\n") && plain.contains("43 金停手"),"{plain}");
+        input["timing"] = json!({"level":false,"id":"k","max":3,"keep":39});
+        for extra in ["现在就刷五次，再升九级。","保到 39 金，继续刷。","再Ｄ５次","先不刷，直接上9。","不要刷新。",
+            "如果这轮没来，继续搜到两星。","这轮连按F升级","再买一张斯维因","冲八后继续 d 到 20 金"] {
+            let raw = json!({"action":"roll","amount":1,"reason":format!("主力还差一张。{extra}")});
+            let text = make(input.clone())?.finish(&raw.to_string()).await?;
+            assert!(text.starts_with("最多 D 1 次找凯尔 · 43 金停\n主力还差一张。"),"{text}");
+            assert!(text.contains("最多花 2 金") && text.contains("43 金停手") && !text.contains(extra),"{text}");
+        }
+        let roll = make(input)?;
+        for reason in ["凯尔只差一张，见牌就停。","前排不足，等血量变化后再核对升级预算。","有对子且同行多，先不刷，等来牌复核。"] {
+            let raw = json!({"action":"hold","reason":reason});
+            assert_eq!(roll.finish(&raw.to_string()).await?,format!("先留钱，不刷新\n{reason}"));
+        }
+        for extra in ["立即拉八","马上买凯尔","再 D 两次","先刷再存钱"] {
+            let raw = json!({"action":"hold","reason":extra});
+            let text = roll.finish(&raw.to_string()).await?;
+            assert!(!text.contains(extra) && text.contains("45 金"),"{text}");
+        }
+        // A safe reason cannot make an invalid action valid.
+        assert!(roll.finish(r#"{"action":"roll","amount":4,"reason":"有对子且同行多。"}"#).await.is_err());
+        Ok::<_,anyhow::Error>(())
+    })
+}
+#[test]
 fn coach_protects_investments_on_every_spend_path() -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .build()?

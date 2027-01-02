@@ -1024,8 +1024,13 @@ function positioning(db,b,r,review,swap){
       const part=[...s].slice(0,n-1).join(''),end=part.lastIndexOf('。');
       return end>=n/2?part.slice(0,end+1):part+'…';
     };
+    // The timeline has the complete checked explanation. On the HUD, use
+    // the board-specific reason if the same spend or stop already appears
+    // in the price comparison or the next condition.
+    const repeatedSpend=reason&&title&&(shopHero||pace?.kind==='roll')&&
+      /[0-9０-９一二两三四五六七八九十百]+\s*(?:金|次|下)|[刷搜ＤｄDd]\s*到.{0,5}星/.test(reason);
     const finish=(why,compare,next)=>{
-      const checked=reason||unique([why,tempo.budget,tempo.why],[line]);
+      const checked=(!repeatedSpend&&reason)||unique([why,tempo.budget,tempo.why],[line]);
       const extra=unique([progress?.compare,compare],[line,checked,next]);
       return {phase:fit(phase,14),scene:T.scene(b),why:fit(checked,130),compare:fit(extra,70),
         next:fit(unique([next],[line,checked,extra]),96)};

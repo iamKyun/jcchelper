@@ -116,7 +116,7 @@
       const outside=seen?'侦察时见过'+target.name+'。':'';
       const left=keep-target.price;
       const why=(merge===2?reconsider('roll'):pressure)+(merge===2?'手里有两张一星'+target.name+'。':trigger+'。')+
-        '刷 '+max+' 次再花 '+target.price+' 金买一张，还剩 '+left+' 金。';
+        '如果刷 '+max+' 次后见到目标，按 '+target.price+' 金预留买牌钱，还剩 '+left+' 金。';
       const compare=t.roll.pairReserve&&income(gold,funds.cap)>income(left,funds.cap)?
         '买完少 1 金利息，换一次让场上'+target.name+'合两星的机会。':
         gap?'空刷到 '+keep+' 金。升 '+(level+1)+' 后留 '+upgrade.floor+' 金'+
