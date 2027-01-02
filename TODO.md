@@ -1,6 +1,6 @@
 # 版本计划与待办
 
-当前正式版是 [1.4.3](https://github.com/iamKyun/Golden-Spatula-Buddy/releases/tag/v1.4.3)。下一批先完善官方 PC 版，MuMu 和雷电排在 1.5.0。
+当前正式版见 [GitHub Releases](https://github.com/iamKyun/Golden-Spatula-Buddy/releases/latest)。下一批先完善官方 PC 版，MuMu 和雷电排在 1.5.0。
 
 [更新记录](CHANGELOG.md) · [教练设计与验收](docs/ROADMAP.md) · [识别模型实测](docs/VISION.md) · [反馈问题](https://github.com/iamKyun/Golden-Spatula-Buddy/issues)
 
@@ -13,7 +13,7 @@
 - [ ] **AI 置顶**　核对开局回退时的旧关注名单、快速拖出窗口与松手回执。
 - [ ] **提示记录**　核对 AI 置顶和整盘先后到达时的回执，避免出现提示已显示、记录却漏掉的情况。
 - [ ] **查看对手**　对正在查看的画面，明确标出看清的同侧弈子。看不清或切回时收起，不推断下一家身份。
-- [ ] **本地模型**　验证录像按来源、对局、图像重复和视角核对，单列已用过的回放与新增实测。
+- [x] **本地模型**　验证录像按来源、对局、图像重复和视角核对，单列已用过的回放与新增实测。
 
 ### 下一步验收
 

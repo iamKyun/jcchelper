@@ -292,13 +292,28 @@ try {
 
 多批样本可按录像分目录存放。例如将另一场录像和标注放入 `identity-replay/game02/`，运行测试前设置 `$env:BUDDY_IDENTITY_REPLAY = 'game02'`。用完清除该变量即可重新读取顶层样本。测试输出 `identity_by_label`，按标注编号列出场上、备战席两组识别计数。原模型的错名与未核实名字看 `baseline`，候选新增的看 `review`，星级读数与标注不一致看 `badge`。日志只列从 1 开始的帧序号、标注序号及核对结果，两个模型相同的错误只列一次。`?` 表示未核实的位置。星级试算只看分区汇总。
 
-要报告独立回放成绩，先用[来源核对工具](../tools/vision/replay_sources.py)和两份模型的实际训练清单检查。每个 `labels.json` 顶层填匿名 `source`，一批有多段录像时按帧填写。已知的 `session`、`game`、`cluster` 分别对应直播、整局和近重复组，标识规则和训练清单保持一致。文件名、画面相似和模型预测都不能替代来源。
+### 区分旧回放回归与新增验收
 
-```powershell
-& $python -B tools/vision/replay_sources.py --records .work/ml/ident19/records.json --records .work/ml/ident19/expanded.json .work/ml/identity-replay/game02/labels.json .work/ml/identity-replay/game03/labels.json
+同一局的初标、复核、转码与切片只能算一组。把两份模型用过的标注清单都传给[来源核对工具](../tools/vision/replay_sources.py)。`labels.json` 里的 `source`、`session`、`game`、`cluster` 分别是匿名录像、场次、整局和近重复组编号，与原清单使用相同的编号规则。整批相同的字段可以写在顶层，不同的按帧填写。
+
+```json
+{"set":19,"source":"rec-08","session":"live-03","game":"match-12","view":"own","frames":[{"cluster":"scene-41","file":"board-01.png","labels":[[901,425,"f","1554"]]}]}
 ```
 
-命令只输出批次序号和数量。与训练或验证集同组、标注位置裁出的弈子像素完全相同、不同批次间同组或共享画面与裁片时，命令会失败。把重合的批次单列做回归。`linked_to_test` 与 `known_test_pixels` 标出用过的测试材料，不算新的留出录像。`repeated_frames` 表示本批次重复帧数。`missing_groups` 记录缺少直播、整局或近重复信息的帧数，不能把缺失当作独立证据。工具按标注坐标裁图，无法排除坐标偏移、重新压缩或未登记的同局片段。
+用 `view` 标注核实过的视角。己方填 `own`，对手填 `opponent`。未标明或无法核实的记为 `unknown`，不计入己方。己方与对手分别验收，同局切换视角仍属同组。
+
+```powershell
+$base = '.work/ml/identity-replay'
+& $python -B tools/vision/replay_sources.py --records .work/ml/ident19/records.json --records .work/ml/ident19/expanded.json --previous "$base/game01/labels.json" --require-independent own "$base/game02/labels.json" "$base/game03/labels.json"
+```
+
+传入所有用过的原生回放，每份加一个 `--previous`。首次验收没有旧回放时可省略。只输出匿名批次号、计数和核对结果。
+
+- **回归**　默认检查 `separate`。与训练、验证或同次提交的其他批次同组、共享完整画面或裁片时失败。即使通过，也可能是用过的测试回放。
+- **新增验收**　加 `--require-independent own`，对手单独用 `--require-independent opponent`。每批都须满足 `independent` 且 `independent_view` 与请求一致。缺分组、未知或混合视角、复用既有测试组或像素、本批重复画面、整套标注裁片重复以及疑似近重画面都会拦截。按 `recordings` 统计关联录像组，连续帧不增加组数。
+- **定位原因**　`views` 与 `missing_groups` 分别统计视角和分组缺失。`linked_to_test`、`known_test_pixels`、`known_test_frames` 分别表示命中旧测试组、裁片和整帧。`repeated_frames`、`repeated_views` 是同批重复整帧和重复标注裁片集合。`similar_frames` 用棋盘中部缩略图筛查轻微转码或缩放，命中时回看原录像。
+
+历史回放缺少录像编号时，仍可通过 `--previous` 比对已有像素和剩余分组。`history.missing_source` 与 `history.missing_groups` 会标出此类记录的帧数。新批次必须填写真实的匿名来源。工具只能对照已传入的记录，未登记的同局片段、换裁切或重压缩仍可能漏检。发布前须人工核对录制来源与时间线。对照过模型的回放留作回归，不能换名后再算新样本。
 
 可以在每帧加入和标注逐项对应的 `stars` 数组。用 1 到 3 标出目视核对的星级，无法辨认填 0。测试会单独统计已读错星级的位置。对原先没有读出星级的位置，额外试算补对星级后能多认对几名、又会认错几名。试算使用独立缓存，不改变模型对照结果或真实读盘。
 
