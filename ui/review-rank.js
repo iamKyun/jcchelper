@@ -26,7 +26,7 @@ const ReviewRank=(()=>{
       (known?'<label class="rankUnknown"><input type="radio" name="rank" value="unknown">名次未知</label>':'')+
       '</fieldset><p class="rankNote">仅修改本机这条复盘。前四率只统计名次已知的对局。</p>'+
       '<div class="rankFooter">'+Actions.button('type="button" class="outline" data-do="close"','close','取消修改',null,'取消')+
-      '<button class="primary" type="submit" disabled>'+icon('save')+'保存名次</button></div></form>');
+      Actions.button('class="primary" type="submit" disabled','save','保存名次',null,'保存名次')+'</div></form>');
     const form=$('#reviewRankForm'),save=form.querySelector('button[type="submit"]');
     const chosen=()=>{
       const v=form.elements.namedItem('rank').value;
