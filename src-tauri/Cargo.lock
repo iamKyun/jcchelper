@@ -1532,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "golden-spatula-buddy"
-version = "1.4.3"
+version = "1.4.4"
 dependencies = [
  "anyhow",
  "arboard",
