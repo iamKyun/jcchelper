@@ -1,5 +1,7 @@
-use super::{Evidence, Line, Settlement};
+use super::{award, exit_result, Dialog, Evidence, Line, Settlement};
+use crate::capture::Pixels;
 use crate::reader::{scenes::Cues, Reader, ScanMode};
+use std::time::{Duration, Instant};
 
 fn lines(rows: &[&str]) -> Vec<Line> {
     rows.iter()
@@ -139,9 +141,164 @@ fn unclear_header_only_requests_a_retry_and_cannot_record_a_result() {
 }
 
 #[test]
+fn legacy_dialog_requires_unique_title_rank_pair_and_exit() {
+    let reward = award(&lines(&["您获得了", "第二名"])).unwrap();
+    assert!(!reward.result());
+    let ok = exit_result(reward, &lines(&["现在退出"])).unwrap();
+    assert!(ok.result());
+    assert_eq!(ok.place(), Some(2));
+    for rows in [
+        &["您获得了第一名"][..],
+        &["您获得了", "第１名"],
+        &["您获得了", "第", "一", "名"],
+    ] {
+        assert_eq!(award(&lines(rows)).and_then(|e| e.place()), Some(1));
+    }
+    for rows in [
+        &["第二名"][..],
+        &["胜利", "第二名"],
+        &["您获得了", "2积分"],
+        &["您获得了", "第2名奖励"],
+        &["您获得了", "第2名", "第3名"],
+        &["您获得了", "第2名", "战绩详情"],
+        &["您获得了", "第2名", "对局回放"],
+    ] {
+        assert!(award(&lines(rows)).is_none(), "{rows:?}");
+    }
+    let mut far = lines(&["您获得了", "第2名"]);
+    far[1].y += 500.;
+    assert!(award(&far).is_none());
+    for rows in [&["退出"][..], &["现在退出比赛"], &["现在退出", "第一名"]] {
+        assert!(exit_result(reward, &lines(rows)).is_none());
+    }
+}
+
+#[test]
+fn legacy_probe_skips_active_controls_and_live_board_hints() {
+    let blank = crate::reader::Frame::default();
+    assert!(Dialog::clear_of_board(&blank, Evidence::default()));
+    assert!(!Dialog::clear_of_board(&blank, evidence(&["战绩详情"])));
+    for reason in 0..7 {
+        let mut frame = blank.clone();
+        match reason {
+            0 => frame.scout = true,
+            1 => frame.replay = true,
+            2 => frame.round = Some("6-3".into()),
+            3 => frame.economy.gold = Some(0),
+            4 => frame.shop.push("hero".into()),
+            5 => frame.strip.ids[1] = Some("hero".into()),
+            _ => {
+                frame.traits.insert("trait".into(), 1);
+            }
+        }
+        assert!(!Dialog::clear_of_board(&frame, Evidence::default()));
+    }
+}
+
+#[test]
+fn legacy_probe_is_bounded_even_when_the_backdrop_animates() -> anyhow::Result<()> {
+    let now = Instant::now();
+    let mut probe = Dialog::new(now);
+    let mut frame = image::RgbaImage::new(768, 432);
+    assert!(probe
+        .probe(&px(&frame), now, |_| panic!("empty screen"))?
+        .is_none());
+    let mut calls = 0;
+    for i in 0..20 {
+        for (_, y, pixel) in frame.enumerate_pixels_mut() {
+            *pixel = image::Rgba([if y % 5 == 0 { 245 } else { i }; 4]);
+        }
+        let time = now + Duration::from_millis(i as u64 * 200);
+        assert!(probe
+            .probe(&px(&frame), time, |_| {
+                calls += 1;
+                Ok(lines(&["本回合胜利"]))
+            })?
+            .is_none());
+        assert!(calls <= 1 + i as usize / 4);
+    }
+    assert_eq!(calls, 4);
+    Ok(())
+}
+
+fn px(im: &image::RgbaImage) -> Pixels<'_> {
+    Pixels {
+        data: im.as_raw(),
+        width: im.width() as usize,
+        height: im.height() as usize,
+        stride: im.width() as usize * 4,
+        bgra: false,
+    }
+}
+
+#[test]
+#[ignore = "requires an external, pre-labelled older result screen and Windows Chinese OCR"]
+fn legacy_exit_dialog() -> anyhow::Result<()> {
+    use std::path::Path;
+    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+    let dir = Path::new("../.work/sync-test");
+    let db = crate::data::load(dir).unwrap();
+    let mut reader = Reader::new(&db, &dir.join("img"))?;
+    let old = image::open("../.work/result_2nd.jpg.png")?.to_rgba8();
+    let cold = reader.scan(px(&old), true)?;
+    assert!(!cold.finished && cold.settlement_id.is_none());
+    let start = Instant::now();
+    let mut probe = Dialog::new(start);
+    let count = reader.calls;
+    let result = probe.probe(&px(&old), start, |region| {
+        reader.read_text(&px(&old), region, super::DIALOG_SCALE, true)
+    })?;
+    assert_eq!(result.and_then(|e| e.place()), Some(2));
+    assert_eq!(reader.calls - count, 2);
+    let now = start + Duration::from_secs(2);
+    let cached = probe.probe(&px(&old), now, |_| panic!("duplicate crop"))?;
+    assert_eq!(cached.and_then(|e| e.place()), Some(2));
+    let expired = probe.probe(&px(&old), start + Duration::from_secs(31), |_| {
+        panic!("expired")
+    })?;
+    assert!(expired.is_none());
+    // Prime the live sequence only, without resizing or manufacturing board pixels.
+    reader.cache.exit_dialog = Some(Dialog::new(Instant::now()));
+    let live = reader.scan(px(&old), false)?;
+    assert!(live.finished && live.place == Some(2) && live.settlement_id.is_some());
+    let repeat = reader.scan(px(&old), false)?;
+    assert_eq!(repeat.settlement_id, live.settlement_id);
+    assert_eq!(repeat.place, Some(2));
+    let shot = reader.scan_frame(px(&old), ScanMode::Screenshot, None, false)?;
+    assert!(!shot.finished && shot.settlement_id.is_none());
+    // A resampled cross-source transition checks geometry and cache lifetimes only.
+    // It is not a real PC result or a second positive sample.
+    let board = image::open("../.work/pc-reference-2.png")?.to_rgba8();
+    let page = image::imageops::resize(
+        &old,
+        board.width(),
+        board.height(),
+        image::imageops::FilterType::Triangle,
+    );
+    let own = reader.scan(px(&board), true)?;
+    assert!(own.matched && own.round.is_some() && !own.scout && !own.replay);
+    let done = reader.scan(px(&page), false)?;
+    assert!(done.finished && done.place == Some(2) && done.settlement_id.is_some());
+    let sample = image::open("../.work/task-placement.png")?.to_rgba8();
+    let label = image::imageops::crop_imm(&sample, 80, 18, 156, 74).to_image();
+    let mut pending = image::RgbaImage::from_pixel(2560, 1440, image::Rgba([16, 35, 53, 255]));
+    image::imageops::replace(&mut pending, &label, 1090, 172);
+    reader.scan(px(&board), true)?;
+    let incomplete = reader.scan(px(&pending), false)?;
+    assert!(incomplete.finished && incomplete.place.is_none());
+    let late = reader.scan(px(&page), false)?;
+    assert_eq!(late.place, Some(2));
+    assert_eq!(late.settlement_id, incomplete.settlement_id);
+    reader.scan(px(&board), true)?;
+    let resized = reader.scan(px(&old), false)?;
+    assert!(!resized.finished && resized.settlement_id.is_none());
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires tools/task-fixtures.ps1 and Windows Chinese OCR"]
 fn settlement_sequence() -> anyhow::Result<()> {
-    use crate::capture::Pixels;
     use image::{
         imageops::{crop_imm, replace},
         Rgba, RgbaImage,
@@ -149,15 +306,6 @@ fn settlement_sequence() -> anyhow::Result<()> {
     use std::path::Path;
     use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
     unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-    fn px(im: &RgbaImage) -> Pixels<'_> {
-        Pixels {
-            data: im.as_raw(),
-            width: im.width() as usize,
-            height: im.height() as usize,
-            stride: im.width() as usize * 4,
-            bgra: false,
-        }
-    }
     let dir = Path::new("../.work/sync-test");
     let db = crate::data::load(dir).unwrap();
     let mut reader = Reader::new(&db, &dir.join("img"))?;

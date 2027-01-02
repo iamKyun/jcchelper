@@ -90,4 +90,5 @@ assert.ok(d.shown({...receipt,keep:56},1300));
 assert.equal(d.snapshot().keep,54);
 assert.match(D.describe(d.snapshot()).display,/56 金停/);
 assert.equal(D.describe({}),undefined);
+require('./decision-compare.cjs');
 console.log('PASS • 关键决策复盘分开核对预算、真实显示、升级、上场与羁绊，过期或跨局证据不回填');

@@ -641,7 +641,7 @@ const Coach=(()=>{
     if(!$('#hudEnabled').checked||hasManualInput())agenda.forgetDisplay();
     if(boardMark&&(!onBoard()||!currentMark()))boardMark=null;
     if(onBoard()&&!b.combat&&!b.rolling&&answer&&answerFor!==last.signature){answer='';answerFor='';}
-    if(last&&onBoard()&&!hasManualInput())Journal.track(last,{serial,at:state.time,traits:observedTraits});
+    if(last&&onBoard()&&!auto.roundHeld&&!hasManualInput())Journal.track(last,{serial,at:state.time,traits:observedTraits});
     else Journal.interrupt();
     if(last?.context.plans&&answerFor===last.signature&&answer&&realtime()){
       const selected=Playbook.selectPlan(db,last,answerChoice,answer.split('\n')[0]);

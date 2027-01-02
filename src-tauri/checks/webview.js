@@ -2724,6 +2724,14 @@
         !('serial' in replay.decision)&&!('token' in replay.decision)&&
         highlight?.textContent.includes('莫德凯撒')&&highlight.textContent.includes('7 五杀乐队')&&
         highlight.scrollWidth<=highlight.clientWidth+1);
+      const issueBefore=localStorage.getItem('buddyRounds2');
+      const issueLate=q('.reviewFeedback [data-issue="late"]');
+      issueLate?.click();
+      const markedGame=JSON.parse(localStorage.getItem('buddyRounds2'))[0];
+      const markedLate=issueLate?.getAttribute('aria-pressed')==='true'&&markedGame.feedback==='late';
+      issueLate?.click();
+      check.decisionReplay&&=!!(markedLate&&issueLate.getAttribute('aria-pressed')==='false'&&
+        localStorage.getItem('buddyRounds2')===issueBefore&&q('#reviewSelect').value==='0');
       showTab('live');
       receive({type:'live',data:false});
       // At 13 HP this exact field pair can justify one ordinary interest

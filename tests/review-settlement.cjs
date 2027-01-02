@@ -195,4 +195,40 @@ for(const id of [null,0,-1,1.2,'45',Number.MAX_SAFE_INTEGER+1]){
   h.advance(600);h.result(2);
   assert.equal(h.rows()[0].place,null);
 }
+
+{
+  const sample=require('./rounds.cjs');
+  const opportunity=require('../ui/decision').candidate(sample.turn('pair',{shopComplete:true}),sample.db);
+  const local=create();local.play();local.result(null);
+  const a=local.j.selected(),before=local.j.memories(0);
+  assert.equal(local.j.feedback(a,'sight'),false);
+  a.decision=opportunity;
+  local.j.paint(true);
+  assert.match(local.pane.innerHTML,/保前四还是冲第一/);
+  assert.match(local.pane.innerHTML,/54 金停/);
+  assert.match(local.pane.innerHTML,/升 9 留 50 金还差 4 金/);
+  assert.match(local.pane.innerHTML,/标记问题/);
+  assert.equal(local.j.feedback(a,'not-a-category'),false);
+  assert.equal(local.j.feedback({...a},'late'),false);
+  assert.ok(local.j.feedback(a,'sight'));
+  assert.equal(local.rows()[0].feedback,'sight');
+  assert.ok(local.j.feedback(a,'budget'));
+  assert.equal(local.rows()[0].feedback,'budget');
+  assert.ok(local.j.feedback(a,'budget'));
+  assert.ok(!('feedback' in local.rows()[0]));
+  assert.ok(local.j.feedback(a,'late'));
+  assert.deepEqual(local.j.memories(0),before,'annotations never alter advice or preferences');
+  local.advance(350);local.result(1);
+  assert.equal(local.rows()[0].feedback,'late');
+  assert.equal(local.rows()[0].place,1,'annotation does not block valid delayed results');
+  assert.ok(!local.j.feedback(a,'choice'),'stale selection cannot change an updated record');
+  const reopened=create(local.rows());
+  reopened.j.paint(true);
+  assert.equal(reopened.j.selected().feedback,'late');
+  assert.ok(reopened.j.feedback(reopened.j.selected(),'choice'));
+  assert.ok(reopened.j.setPlace(reopened.j.selected(),3));
+  assert.equal(reopened.rows()[0].feedback,'choice');
+  reopened.j.clear();
+  assert.equal(reopened.rows().length,0);
+}
 console.log('PASS • 同场结算晚到、单回合、手工更正、前四率、跨局隔离与相同时间戳');

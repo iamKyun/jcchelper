@@ -175,6 +175,19 @@
 .reviewDecision b {color:var(--buy);font-size:14px}
 .reviewDecision small {font-size:12px;color:var(--muted)}
 .reviewDecision p {margin:4px 0 0}
+.reviewCompare,.reviewDecision>.reviewFeedback {border-top:1px solid var(--line);padding-top:9px;margin-top:10px}
+.reviewCompare summary {cursor:pointer;color:var(--light);font-weight:600}
+.reviewCompare summary::marker {color:var(--swatch)}
+.reviewCompare dl {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,198px),1fr));gap:9px;margin:8px 0}
+.reviewCompare dl>div {padding:9px 12px;background:var(--s2);border-radius:10px}
+.reviewCompare dt {color:var(--mint);font-size:12px;font-weight:600}
+.reviewCompare dl>div+div dt {color:var(--honey)}
+.reviewCompare dd {margin:3px 0 0}
+.reviewCompare dd strong {color:var(--light)}
+.reviewCompare dd p {font-size:12px;color:var(--muted)}
+.reviewFeedback>div {display:flex;gap:5px;flex-wrap:wrap}
+.reviewFeedback button[data-caption] {height:29px;padding:0 7px;gap:4px;font-size:12px}
+.reviewFeedback button[aria-pressed=true] {background:var(--tint);border-color:var(--swatch);color:var(--buy)}
 .reviewFocus {padding:18px 21px;border:1px solid var(--frame);border-radius:20px;box-shadow:var(--lift);
   background:radial-gradient(ellipse 75% 180px at 10% 0%,color-mix(in srgb,var(--swatch) 10%,transparent),transparent 95%),linear-gradient(148deg,transparent 60%,color-mix(in srgb,var(--peach,var(--warning)) 4%,transparent)),var(--surface)}
 .reviewTurnHead {display:flex;gap:8px 12px;flex-wrap:wrap;justify-content:space-between;align-items:center}

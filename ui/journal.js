@@ -172,6 +172,38 @@ const Journal=(()=>{
     if(!game||game!==selected()||place!==null&&!validPlace(place))return false;
     return replace(game,{...game,place,placeSource:'manual'});
   }
+  const feedbackKinds=[
+    ['sight','scanTeam','没看清','棋盘或商店没看清'],
+    ['budget','coins','没算到','没算到费用或条件'],
+    ['choice','route','选错了','建议的方案不合适'],
+    ['late','timer','提醒晚了','提醒出现得太晚']
+  ];
+  function feedback(game,kind){
+    if(!game||game!==selected()||!feedbackKinds.some(([id])=>id===kind)||
+       !DecisionReview.describe(game.decision)||!game.turns.some(t=>t.round===game.decision.round))return false;
+    // An annotation does not change the game, invalidate a pending result
+    // or train a preference. Store only a fixed category on this local record.
+    if(game.feedback===kind)delete game.feedback;
+    else game.feedback=kind;
+    write(key,saved);
+    return true;
+  }
+  function feedbackView(game){
+    if(game===session)return '';
+    const options=feedbackKinds.map(([id,glyph,caption,hint])=>Actions.button(
+      'class="outline" type="button" data-issue="'+id+'" aria-pressed="'+(game.feedback===id)+'"',
+      glyph,hint+'，再次点击取消',null,caption)).join('');
+    return '<div class="reviewFeedback" role="group" aria-label="给这次建议做个本机标记">'+
+      '<small>标记问题 · 仅本机</small><div>'+options+'</div></div>';
+  }
+  function compareView(opportunity){
+    const pair=DecisionReview.comparison(opportunity);
+    if(!pair)return '';
+    const plan=(label,p)=>'<div><dt>'+label+'</dt><dd><strong>'+esc(p.title)+'</strong>'+
+      '<p>'+esc(p.detail)+'</p></dd></div>';
+    return '<details class="reviewCompare"><summary>同一回合，保前四还是冲第一？</summary>'+
+      '<dl>'+plan('保前四',pair.safe)+plan('冲第一',pair.win)+'</dl><p>'+esc(pair.condition)+'</p></details>';
+  }
   function discard(){stopSettlement();decision.clear();session=null;dirty=true;}
   function clear(){
     Notebook.invalidate();
@@ -214,7 +246,8 @@ const Journal=(()=>{
     const jump=card?rounds.findIndex(r=>r.round===opportunity.round):-1;
     const highlight=jump<0?'':'<aside class="reviewDecision"><div><b>关键决策 · '+esc(card.title)+'</b>'+
       (jump===index?'':action('reviewTurn','route','查看关键回合',String(jump),'text',null,'回看这轮'))+
-      '</div><p>'+esc(card.offer)+'</p><small>'+esc(card.display)+'</small><p>'+esc(card.result)+'</p></aside>';
+      '</div><p>'+esc(card.offer)+'</p><small>'+esc(card.display)+'</small><p>'+esc(card.result)+'</p>'+
+      compareView(opportunity)+feedbackView(game)+'</aside>';
     const detail='<section class="reviewFocus" aria-labelledby="reviewTurnTitle">'+
       '<div class="reviewTurnHead"><div><small>S'+esc(game.set)+' · '+esc(game.version)+' '+place+edit+'</small>'+
       '<h2 id="reviewTurnTitle"><span>'+esc(point.round)+'</span> '+esc(point.team)+'</h2></div>'+
@@ -224,6 +257,7 @@ const Journal=(()=>{
       line('已选强化',point.augments.join(' · '))+line('本轮变化',point.events.join(' · '))+
       line('本轮复查',point.tips.join(' · '))+'</dl></section>';
     const at=pane.scrollTop,statsLeft=$('.recordStats')?.scrollLeft;
+    const compareOpen=!force&&pane.querySelector?.('.reviewCompare')?.open;
     // A live read replaces the list. Keep a keyboard user on the same round,
     // even when a new entry has shifted all the numeric button indices.
     const active=!force&&pane.contains(document.activeElement)?document.activeElement:null;
@@ -231,6 +265,13 @@ const Journal=(()=>{
     pane.innerHTML=header+versions+'<div class="reviewPicker">'+statsView+'<select id="reviewSelect" aria-label="本机对局">'+Actions.selectLabel+recent+'</select></div>'+
       '<div class="reviewLayout"><section class="reviewTurns"><h3>回合记录 <small>'+rounds.length+' 回合</small></h3>'+list+'</section>'+
       '<div class="reviewDetail">'+highlight+detail+(notes.length?'<p class="reviewNotes"><b>其他回合</b>'+esc(notes.join(' · '))+'</p>':'')+'</div></div>';
+    const compare=pane.querySelector?.('.reviewCompare'),labels=pane.querySelector?.('.reviewFeedback');
+    if(compare&&compareOpen)compare.open=true;
+    if(labels)labels.onclick=e=>{
+      const control=e.target.closest('button[data-issue]');
+      if(!control||!labels.isConnected||!feedback(game,control.dataset.issue))return;
+      for(const b of labels.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.issue===game.feedback));
+    };
     $('.reviewRow.current button').setAttribute('aria-current','true');
     $('#reviewSelect').onchange=e=>{focus=all[+e.target.value];turn='';paint(true);$('#reviewSelect').focus({preventScroll:true});};
     pane.scrollTop=at;
@@ -238,6 +279,7 @@ const Journal=(()=>{
     if(active){
       const target=focusedRound?$$('.reviewRow button')[rounds.findIndex(r=>r.round===focusedRound)]:
         active.dataset.step?$('.reviewSteps [data-step="'+active.dataset.step+'"]:enabled'):
+        active.dataset.issue?Array.from(labels?.querySelectorAll('button')||[]).find(b=>b.dataset.issue===active.dataset.issue):
         active.id==='reviewSelect'?$('#reviewSelect'):null;
       target?.focus({preventScroll:true});
     }
@@ -257,5 +299,5 @@ const Journal=(()=>{
     Motion.enter(panel,0,step==='prev'?-6:6);
   }
   return {track,shown,token:decision.token,interrupt:decision.interrupt,observe,finish,latePlace,stopSettlement,
-    selected,setPlace,discard,library,paint,preference,memories,clear,select,active:()=>!!session};
+    selected,setPlace,feedback,discard,library,paint,preference,memories,clear,select,active:()=>!!session};
 })();

@@ -1,6 +1,8 @@
 //! End-of-game evidence. Keep only a bit mask, never raw OCR or player names.
-use super::Line;
+use super::{Frame, Line, Pixels, Region};
+use anyhow::Result;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 #[path = "placement_tests.rs"]
@@ -167,5 +169,137 @@ impl Settlement {
         *self
             .id
             .get_or_insert_with(|| NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+// An older layout labels the final placement in the middle of the screen
+// and offers one explicit exit button. Neither region is evidence by itself.
+const AWARD: Region = Region(315, 270, 685, 490);
+const EXIT: Region = Region(357, 814, 643, 944);
+pub(super) const DIALOG_SCALE: usize = 2000;
+
+fn award(lines: &[Line]) -> Option<Evidence> {
+    let mut evidence = Evidence::read(lines);
+    if evidence.blocked || evidence.ranks.count_ones() > 1 {
+        return None;
+    }
+    let mut titled = false;
+    for (i, row) in lines.iter().enumerate() {
+        let Some(tail) = token(&row.s).strip_prefix("您获得了") else {
+            continue;
+        };
+        let mut rank = token(tail).to_owned();
+        let mut prev = row;
+        for next in lines[i + 1..].iter().take(3) {
+            if rank.ends_with('名') || !nearby(prev, next) || next.y < prev.y - prev.h * 0.5 {
+                break;
+            }
+            rank.push_str(token(&next.s));
+            prev = next;
+        }
+        let n = rank
+            .strip_prefix('第')
+            .and_then(|s| s.strip_suffix('名'))
+            .and_then(digit)?;
+        titled = true;
+        evidence.ranks |= 1 << n;
+    }
+    // Require a title-rank pair even when another line already had a rank.
+    (titled && evidence.place().is_some()).then_some(evidence)
+}
+
+fn exit_result(mut award: Evidence, controls: &[Line]) -> Option<Evidence> {
+    if !controls.iter().any(|row| token(&row.s) == "现在退出") {
+        return None;
+    }
+    award = award.merge(Evidence::read(controls));
+    award.heading = true;
+    (award.result() && award.place().is_some()).then_some(award)
+}
+
+// Only armed by a recent, live own board. No polling in lobbies, menus or previews.
+pub(super) struct Dialog {
+    started: Instant,
+    checked: Option<Instant>,
+    remaining: u8,
+    key: Vec<u8>,
+    last: Option<Evidence>,
+}
+
+impl Dialog {
+    pub fn clear_of_board(frame: &Frame, cues: Evidence) -> bool {
+        !cues.blocked
+            && !frame.replay
+            && !frame.scout
+            && frame.round.is_none()
+            && frame.economy.gold.is_none()
+            && frame.shop.is_empty()
+            && frame.strip.ids.iter().all(Option::is_none)
+            && frame.traits.is_empty()
+            && frame.pieces.is_empty()
+    }
+
+    pub fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            checked: None,
+            remaining: 4,
+            key: Vec::new(),
+            last: None,
+        }
+    }
+
+    // Cheap contrast checks precede OCR. A blank transition, the plain board,
+    // and ordinary menus should not consume one of the four attempts.
+    fn text_on_panel(src: &Pixels, region: Region, minimum: usize) -> bool {
+        let (x, y, w, h) = region.bounds(src);
+        let (mut dark, mut light, mut edges) = (0, 0, 0);
+        for i in 0..48 {
+            let px = x + w * i / 48;
+            let mut last = src.gray(px, y);
+            for j in 0..18 {
+                let here = src.gray(px, y + h * j / 18);
+                dark += usize::from(here <= 105);
+                light += usize::from(here >= 155);
+                edges += usize::from(last.abs_diff(here) > 60);
+                last = here;
+            }
+        }
+        dark >= 480 && light >= minimum && edges >= minimum
+    }
+
+    pub fn probe(
+        &mut self,
+        src: &Pixels,
+        now: Instant,
+        mut ocr: impl FnMut(Region) -> Result<Vec<Line>>,
+    ) -> Result<Option<Evidence>> {
+        if now.duration_since(self.started) > Duration::from_secs(30)
+            || !Self::text_on_panel(src, Region(395, 360, 605, 470), 25)
+            || !Self::text_on_panel(src, Region(392, 830, 608, 930), 8)
+            || !Self::text_on_panel(src, Region(400, 270, 600, 370), 3)
+        {
+            return Ok(None);
+        }
+        let mut key = AWARD.key(src);
+        key.extend(EXIT.key(src));
+        if self.key == key {
+            return Ok(self.last);
+        }
+        if self.remaining == 0
+            || self
+                .checked
+                .is_some_and(|then| now.duration_since(then) < Duration::from_millis(650))
+        {
+            return Ok(None);
+        }
+        self.checked = Some(now);
+        self.remaining -= 1;
+        self.last = match award(&ocr(AWARD)?) {
+            Some(rank) => exit_result(rank, &ocr(EXIT)?),
+            None => None,
+        };
+        self.key = key;
+        Ok(self.last)
     }
 }

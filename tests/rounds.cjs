@@ -155,6 +155,19 @@ function regressions(){
   // share a timing record or mutate the local plan during a preview.
   const offer=opts=>turn('pair',{goal:'win',shopComplete:true,...opts});
   const keep=offer(),more=offer({goal:'safe',gold:62});
+  // The recap reads the immutable alternatives without changing the live
+  // stop balance, pending fill or which plan a later tool can select.
+  const decision=require('../ui/decision');
+  for(const plan of [keep,more]){
+    const snapshot=JSON.stringify(plan);
+    const stored=decision.candidate(plan,db);
+    assert.ok(decision.comparison(stored));
+    for(const goal of ['safe','win']){
+      const chosen=strategy.choosePlan(goal,plan.route.situation.danger,plan.tempo.compare.options);
+      assert.equal(stored.pair[goal],chosen);
+    }
+    assert.equal(JSON.stringify(plan),snapshot);
+  }
   assert.deepEqual(P.planChoices(db,keep).options.map(p=>p.key),['hold','level','roll']);
   assert.equal(P.planChoices(db,keep).chosen,'hold');
   assert.equal(P.planChoices(db,more).chosen,'roll');

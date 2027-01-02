@@ -141,6 +141,7 @@ struct Cache {
     context: scenes::Cues,
     end_controls: placement::Evidence,
     settlement: Option<placement::Settlement>,
+    exit_dialog: Option<placement::Dialog>,
     pc_wallet: readouts::Economy,
     classic_wallet: readouts::Economy,
     enemy_bars: bool,
@@ -1074,13 +1075,23 @@ impl Reader {
         if !primary.merge(end.detail).result() {
             return Ok(());
         }
+        self.finish_result(mode, output, primary, end);
+        Ok(())
+    }
+
+    fn finish_result(
+        &mut self,
+        mode: ScanMode,
+        output: &mut Frame,
+        primary: placement::Evidence,
+        mut end: placement::Settlement,
+    ) {
         output.finished = true;
         output.place = end.resolve(primary);
         if matches!(mode, ScanMode::Game { .. }) {
             output.settlement_id = Some(end.id());
             self.cache.settlement = Some(end);
         }
-        Ok(())
     }
     pub(crate) fn scan_game(
         &mut self,
@@ -1133,6 +1144,7 @@ impl Reader {
         }
         // A non-result, a forced read or any early return ends the previous sequence.
         let previous_end = self.cache.settlement.take();
+        let pending_dialog = self.cache.exit_dialog.take();
         let mut output = Frame {
             replay,
             width: w,
@@ -1231,6 +1243,9 @@ impl Reader {
                 self.cache.stamps[1] = None;
             }
             self.read_result(&src, mode, &mut output, self.cache.header.end, previous_end)?;
+            if output.finished && output.place.is_none() {
+                self.cache.exit_dialog = pending_dialog;
+            }
             self.previous = Observation::default();
             self.tracks = tracking::Tracks::default();
             self.recognizer.clear_transient();
@@ -1542,6 +1557,9 @@ impl Reader {
         }
         if end.result() {
             self.read_result(&src, mode, &mut output, end, previous_end)?;
+            if output.finished && output.place.is_none() {
+                self.cache.exit_dialog = pending_dialog;
+            }
             self.previous = Observation::default();
             self.tracks = tracking::Tracks::default();
             self.recognizer.clear_transient();
@@ -1616,6 +1634,33 @@ impl Reader {
         output.scout = scout;
         if !output.matched {
             output.board_gap = !self.cache.panels && !scout && !replay && self.mismatch.is_none();
+            if output.board_gap
+                && matches!(mode, ScanMode::Game { force: false })
+                && !targeted
+                && !self.cache.lineup_hint
+                && !hidden_shop
+                && rail.is_none()
+                // The old blue results panel looks like a battle banner.
+                // Only an explicit combat header vetoes an otherwise empty screen.
+                && !self.cache.combat
+                && placement::Dialog::clear_of_board(c, end)
+            {
+                if let Some(mut dialog) = pending_dialog {
+                    if let Some(detail) = dialog.probe(&src, Instant::now(), |region| {
+                        self.read_text(&src, region, placement::DIALOG_SCALE, true)
+                    })? {
+                        let primary = end.merge(detail);
+                        if primary.result() && primary.place().is_some() {
+                            let mut result = previous_end.unwrap_or_default();
+                            result.detail = Default::default();
+                            self.finish_result(mode, &mut output, primary, result);
+                            output.board_gap = false;
+                            self.recognizer.clear_transient();
+                        }
+                    }
+                    self.cache.exit_dialog = Some(dialog);
+                }
+            }
             self.previous = Observation::default();
             self.tracks = tracking::Tracks::default();
             self.cache.data.units.clear();
@@ -1623,6 +1668,14 @@ impl Reader {
             self.cache.data.missions.clear();
             self.cache.stamps[3] = None;
             return Ok(output);
+        }
+        if !scout
+            && !replay
+            && !targeted
+            && matches!(mode, ScanMode::Game { .. })
+            && self.cache.data.round.is_some()
+        {
+            self.cache.exit_dialog = Some(placement::Dialog::new(Instant::now()));
         }
         let panel_was_visible = self.cache.task_scan.panel_visible();
         let mut tasks = self.missions(&src, force);
