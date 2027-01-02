@@ -45,6 +45,8 @@ struct Score {
     missing: [usize; 5],
     wrong: [usize; 5],
     unverified: usize,
+    unverified_named: usize,
+    unverified_empty: usize,
     covered: usize,
     residual: usize,
     gold_labels: usize,
@@ -99,6 +101,8 @@ impl Score {
             }
             if label == "?" {
                 self.unverified += usize::from(!unknown);
+                self.unverified_named += usize::from(got.is_some());
+                self.unverified_empty += usize::from(empty);
                 exact = false;
             } else if (label.is_empty() && empty && got.is_none())
                 || (!empty && got == Some(label.as_str()))
@@ -194,6 +198,8 @@ struct SnapshotScore {
     vacant_missing: usize,
     unknown: usize,
     unverified: usize,
+    unverified_named: usize,
+    unverified_empty: usize,
     covered: usize,
     covered_read: usize,
     gold_labels: usize,
@@ -233,6 +239,8 @@ impl SnapshotScore {
                 "?" => {
                     self.unknown += 1;
                     self.unverified += usize::from(read != "?");
+                    self.unverified_named += usize::from(!matches!(read.as_str(), "" | "?"));
+                    self.unverified_empty += usize::from(read.is_empty());
                 }
                 "" => {
                     self.vacant += 1;
@@ -398,6 +406,9 @@ fn replay(snapshots: bool) -> Result<()> {
     );
     if snapshots {
         ensure!(independent.frames == batch.frames.len());
+        ensure!(
+            independent.unverified == independent.unverified_named + independent.unverified_empty
+        );
         ensure!(independent.cards == independent.correct + independent.wrong + independent.missing);
         ensure!(
             independent.vacant
@@ -422,6 +433,7 @@ fn replay(snapshots: bool) -> Result<()> {
         cpu[(cpu.len() * 95).div_ceil(100) - 1].as_micros()
     );
     ensure!(score.runs > 0 && score.exact > 0, "no verified shop run");
+    ensure!(score.unverified == score.unverified_named + score.unverified_empty);
     ensure!(
         score.wrong == [0; 5] && score.residual == 0 && score.gold_wrong == 0,
         "review shop disagreements"
@@ -485,6 +497,45 @@ fn snapshots_distinguish_missed_cards_from_vacancies_and_hidden_shops() {
         ),
         (5, 3, 1, 1)
     );
+}
+
+#[test]
+fn unlabelled_drag_gaps_are_counted_separately_from_card_names() {
+    let row = Sample {
+        file: String::new(),
+        ms: 0,
+        slots: Some(["?", "?", "?", "?", "a"].map(str::to_owned)),
+        gold: None,
+    };
+    let read = Strip {
+        ids: [None, Some("b"), None, None, Some("a")].map(|id| id.map(str::to_owned)),
+        empty: [true, false, false, true, false],
+        ..Default::default()
+    };
+    let mut sequence = Score::default();
+    sequence.record(&row, None, &read);
+    let mut snapshot = SnapshotScore::default();
+    let slots = ["", "b", "?", "", "a"].map(str::to_owned);
+    snapshot.record(row.slots.as_ref(), &slots, true);
+    assert_eq!(snapshot.unknown, 4);
+    assert_eq!((snapshot.complete, sequence.visible), (0, 0));
+    assert_eq!((snapshot.cards, sequence.labelled_slots), (1, 1));
+    assert_eq!((snapshot.correct, sequence.found), (1, 1));
+    assert_eq!((snapshot.vacant, sequence.vacant_transitions), (0, 0));
+    for (total, named, empty) in [
+        (
+            snapshot.unverified,
+            snapshot.unverified_named,
+            snapshot.unverified_empty,
+        ),
+        (
+            sequence.unverified,
+            sequence.unverified_named,
+            sequence.unverified_empty,
+        ),
+    ] {
+        assert_eq!((total, named, empty), (3, 1, 2));
+    }
 }
 
 #[test]
