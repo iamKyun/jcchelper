@@ -214,14 +214,14 @@ function nextStep(r){
   if(r.offer)return r.offer.focus;
   return '关注 '+names(r.missing.slice(0,3));
 }
-function why(r,b){
-  const c=r.c,missing=r.required.filter(k=>k.type==='hex');
+function why(r,b,required){
+  const c=r.c,missing=required.filter(k=>k.type==='hex');
   if(missing.length)return '<span style="color:var(--gold)">需强化 · '+esc(requirements({conditions:missing}))+'</span>';
   let lines=[];
   const key=E.playable(c).find(h=>h.isCarry);
   const gate=b.tasks?.[key?.heroId];
   if(gate&&!gate.ready)lines.push('<span class="gateHint">'+icon('lock')+esc(short(key.heroName))+' · '+esc(gate.label)+'</span>');
-  if(r.required.some(k=>k.type!=='hex'))return '<span style="color:var(--gold)">需核对 · '+esc(requirements(c))+'</span>';
+  if(required.some(k=>k.type!=='hex'))return '<span style="color:var(--gold)">需核对 · '+esc(requirements(c))+'</span>';
   if(r.contested.length)lines.push('<span class="warning">'+r.contested.length+' 家同行</span>');
   if(!lines.length&&r.gears.some(p=>p.type!=='part'))lines.push('<span class="held">装备契合</span>');
   if(r.hasBoard){
@@ -245,10 +245,12 @@ function copyButton(c,primary=false){
 }
 function card(r,index,b){
   const c=r.c,game=tab==='live',lead=game&&index===0,local=!game&&c.archive;
-  const eligible=!r.required.length;
+  // Saved cards intentionally have no ranking. Public cards in the library
+  // are ranked with an empty board, so read eligibility from the live board.
+  const required=E.missingConditions(db,c,b),eligible=!required.length;
   const top=local?'<div class="rosterFlags">'+Roster.flags(c,true)+'</div>':stats(c);
   const hint=local?Roster.summary(c):(Mains.pinned(c)?'<b>固定主玩</b> ':r.exclusive?'<b>已选专属强化</b> ': '')+
-    (game&&c.archive&&!r.hasBoard?c.heroes.length+' 人':why(r,b));
+    (game&&c.archive&&!r.hasBoard?c.heroes.length+' 人':why(r,b,required));
   const match=game?(Mains.pinned(c)&&!b.lock?'':Mains.fixButton(c))+
     (Coach.inGame()&&eligible?action('playComp',b.lock===c.compId?'check':'swords','本局使用 · '+c.name,c.compId,'outline',null,b.lock===c.compId?'本局已选':'本局使用'):''):'';
   const hasGuide=!game&&SeasonBook.guide(db,c);
