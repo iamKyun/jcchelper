@@ -11,12 +11,43 @@ mod catalog;
 mod datatft;
 mod diagrams;
 mod forms;
+mod guides;
 mod lineup;
 pub use artwork::icons;
 pub use datatft::{allowed_url, comp_url, detail, retry_at, sync, DATABASE_URL, PROVIDER};
 
 pub fn valid_comp_id(id: &str) -> bool {
     lineup::strategy_id(id) || lineup::group_id(id)
+}
+
+// Keep guide text out of the action and sample paths. Even a caller holding
+// a prior composition must resolve its identity against this exact library.
+pub(crate) fn strategy_guide(db: &V, c: &V) -> Option<V> {
+    if db["provider"] != PROVIDER {
+        return None;
+    }
+    let set = db["set"].as_u64()?;
+    let patch = datatft::patch_for(set, db).ok()?;
+    let stamp = guides::key(set, patch, c)?;
+    let mut rows = list(&db["comps"])
+        .iter()
+        .filter(|item| item["compId"] == c["compId"]);
+    let actual = rows.next()?;
+    if rows.next().is_some() || guides::key(set, patch, actual)? != stamp {
+        return None;
+    }
+    guides::verified(actual, &stamp)
+}
+
+#[cfg(test)]
+pub(crate) fn test_stamp_guide(db: &mut V, index: usize) {
+    let stamp = guides::key(
+        db["set"].as_u64().unwrap(),
+        strval(&db["version"]),
+        &db["comps"][index],
+    )
+    .unwrap();
+    db["comps"][index]["strategyKey"] = V::String(stamp);
 }
 
 // A source transition is allowed for just the reviewed pair of complete
@@ -113,6 +144,7 @@ fn as_id(v: &V) -> String {
 }
 pub fn stale(db: &V) -> bool {
     db["provider"] != PROVIDER
+        || guides::needs_upgrade(db)
         || db.get("heroStats").is_none()
         || (db["set"] == 19 && db["traits"][0].get("rule").is_none())
         || DateTime::parse_from_rfc3339(strval(&db["updated"]))
@@ -244,7 +276,9 @@ pub fn valid(db: &V) -> bool {
 }
 pub fn load(dir: &Path) -> Option<V> {
     let content = fs::read(dir.join("library.json")).ok()?;
-    serde_json::from_slice(&content).ok().filter(valid)
+    let mut db: V = serde_json::from_slice(&content).ok().filter(valid)?;
+    guides::restore(dir, &mut db);
+    Some(db)
 }
 pub fn is_icon(s: &str) -> bool {
     static PAT: LazyLock<Regex> =
@@ -257,14 +291,42 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::rename(tmp, path)?;
     Ok(())
 }
-pub fn sync_summary(old: &V, db: &V) -> String {
+fn same_fields(a: &V, b: &V, ignore: &[&str]) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+        return false;
+    };
+    a.iter()
+        .all(|(k, v)| ignore.contains(&k.as_str()) || b.get(k) == Some(v))
+        && b.keys()
+            .all(|k| ignore.contains(&k.as_str()) || a.contains_key(k))
+}
+
+// A successful recheck can update local and source timestamps without
+// changing a single visible item. Keep the current reader and editor only
+// when every actual field, including the order of the teams, is unchanged.
+pub fn same_library(old: &V, db: &V) -> bool {
+    let (Some(before), Some(after)) = (old["comps"].as_array(), db["comps"].as_array()) else {
+        return false;
+    };
+    !before.is_empty()
+        && before.len() == after.len()
+        && same_fields(old, db, &["comps", "updated", "asOf", "strategyRevision"])
+        && before.iter().zip(after).all(|(a, b)| {
+            same_fields(a, b, &["strategySync"])
+                && [a, b].iter().all(|row| {
+                    row.get("strategySync").is_none_or(|s| {
+                        s.as_object().is_some_and(|m| {
+                            m.keys().all(|k| {
+                                matches!(k.as_str(), "checked" | "failed" | "source" | "detail")
+                            })
+                        })
+                    })
+                })
+        })
+}
+
+pub fn sync_summary(db: &V, same: bool) -> String {
     let rows = list(&db["comps"]);
-    let same = old["provider"] == db["provider"]
-        && old["set"] == db["set"]
-        && old["version"] == db["version"]
-        && old["battles"] == db["battles"]
-        && old["comps"] == db["comps"]
-        && old["catalogAsset"] == db["catalogAsset"];
     let caption = if same {
         "阵容榜无变化"
     } else {
@@ -291,10 +353,45 @@ mod tests {
         let db = json!({"set":19,"version":"19.2d","comps":[row],"battles":200});
         let mut next = db.clone();
         next["updated"] = json!("different");
-        assert!(sync_summary(&db, &next).contains("无变化"));
+        assert!(sync_summary(&next, same_library(&db, &next)).contains("无变化"));
         next["comps"][0]["sampleCount"] = json!(89);
-        assert!(sync_summary(&db, &next).contains("已更新"));
+        assert!(sync_summary(&next, same_library(&db, &next)).contains("已更新"));
     }
+    #[test]
+    fn only_known_check_times_can_skip_a_full_library_refresh() {
+        let db = json!({"provider":"datatft","set":19,"version":"19.2d","battles":200,
+            "heroes":[{"name":"主力"}],"catalogAsset":"same","comps":[
+                {"compId":"123","strategyKey":"bound","strategyGuide":{"mid":"优先补质量"}},
+                {"compId":"456","sampleCount":88}]});
+        let mut checked = db.clone();
+        checked["updated"] = json!("new");
+        checked["asOf"] = json!(123);
+        checked["strategyRevision"] = json!(456);
+        checked["comps"][0]["strategySync"] =
+            json!({"checked":5,"source":9,"detail":8,"failed":12});
+        assert!(same_library(&db, &checked) && same_library(&checked, &db));
+        assert!(!same_library(&V::Null, &db));
+        for (path, value) in [
+            ("/set", json!(18)),
+            ("/version", json!("19.2e")),
+            ("/battles", json!(201)),
+            ("/catalogAsset", json!("other")),
+            ("/heroes/0/name", json!("新名")),
+            ("/comps/0/strategyGuide/mid", json!("先留前排对子")),
+            ("/comps/0/strategyKey", json!("changed")),
+            ("/comps/1/sampleCount", json!(89)),
+        ] {
+            let mut next = checked.clone();
+            *next.pointer_mut(path).unwrap() = value;
+            assert!(!same_library(&db, &next), "{path}");
+        }
+        checked["comps"].as_array_mut().unwrap().reverse();
+        assert!(!same_library(&db, &checked));
+        checked["comps"].as_array_mut().unwrap().reverse();
+        checked["comps"][0]["strategySync"]["unknown"] = json!(true);
+        assert!(!same_library(&db, &checked));
+    }
+
     #[test]
     fn check_inputs() {
         assert!(is_icon("19-h2563.png"));
@@ -329,7 +426,7 @@ mod tests {
         let dir = Path::new("../.work/datatft-test");
         let old = load(dir).unwrap_or(V::Null);
         let next = sync(dir, &old, |s| println!("{s}"))?;
-        println!("{}", sync_summary(&old, &next));
+        println!("{}", sync_summary(&next, same_library(&old, &next)));
         ensure!(load(dir).is_some() && next["provider"] == PROVIDER);
         println!(
             "{} codes, {} heroes",

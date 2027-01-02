@@ -61,7 +61,7 @@ impl Index {
     fn build(dir: &Path, version: &str, modified: Option<SystemTime>) -> Result<Self> {
         let db = open(dir)?;
         let mut query=db.prepare("SELECT comp,kind,heading,body,url,stamp FROM facts WHERE version=?1
-            AND kind IN ('弈子','强化','装备','DataTFT','社区攻略','过渡样本','本地推算','羁绊机制','赛季机制','条件补充','教练策略','阵容运营','运营参考')
+            AND kind IN ('弈子','强化','装备','DataTFT','DataTFT 攻略','社区攻略','过渡样本','本地推算','羁绊机制','赛季机制','条件补充','教练策略','阵容运营','运营参考')
             ORDER BY CASE kind WHEN '弈子' THEN 0 WHEN '羁绊机制' THEN 1 WHEN '社区攻略' THEN 3 WHEN '本地推算' THEN 4 WHEN '过渡样本' THEN 6 ELSE 5 END, rowid")?;
         let rows=query.query_map([version],|r|Ok(json!({"id":r.get::<_,String>(0)?,"source":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"body":r.get::<_,String>(3)?,"url":r.get::<_,String>(4)?,"date":r.get::<_,String>(5)?})))?
             .collect::<rusqlite::Result<Vec<_>>>()?;

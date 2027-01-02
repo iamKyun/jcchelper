@@ -110,5 +110,19 @@ const LibrarySync=(()=>{
     if(!started)controls(false);
     refresh();
   }
-  return {init,progress,artwork,failed,ready,retry,refresh,diagram,loadDiagram};
+  function checked(data){
+    // A timestamp-only refresh should not recreate the active editor, board,
+    // roster list or notebook. Artwork may still be loading independently.
+    if(!db||!data||['provider','set','version','catalogAsset'].some(key=>data[key]!==db[key]))return false;
+    if(typeof data.updated!=='string'||!Number.isFinite(Date.parse(data.updated))||
+      !Number.isSafeInteger(data.asOf)||data.asOf<=0||data.asOf<db.asOf)return false;
+    clear();
+    db.updated=data.updated;
+    db.asOf=data.asOf;
+    $('#source').textContent=num(db.battles)+' 局  ·  '+new Date(db.updated).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 同步';
+    if(!$('#dataPane').hidden)Settings.refreshData();
+    refresh();
+    return true;
+  }
+  return {init,progress,artwork,failed,ready,checked,retry,refresh,diagram,loadDiagram};
 })();

@@ -1,6 +1,8 @@
 //! DataTFT's public JCC pages publish a season manifest, rank patch and an
-//! unpaginated list. Never scrape the entire strategy detail index on launch.
-use super::{as_id, atomic, catalog::Catalog, diagrams, lineup::strategy_id, list, strval, valid};
+//! unpaginated list. Fetch only missing guide text after verifying that list.
+use super::{
+    as_id, atomic, catalog::Catalog, diagrams, guides, lineup::strategy_id, list, strval, valid,
+};
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{Local, Utc};
 use regex::Regex;
@@ -24,6 +26,8 @@ const DAYS: u64 = 7;
 const SIXTY_MIN: i64 = 3600;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(22);
 const SYNC_TIMEOUT: Duration = Duration::from_secs(45);
+const GUIDE_TIMEOUT: Duration = Duration::from_secs(14);
+const GUIDE_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn comp_url(id: &str) -> String {
     if strategy_id(id) {
@@ -52,7 +56,7 @@ fn page_manifest(html: &str) -> Result<(u64, String)> {
     Ok((season, path))
 }
 
-fn patch_for(set: u64, rank: &V) -> Result<&str> {
+pub(super) fn patch_for(set: u64, rank: &V) -> Result<&str> {
     static PATCH: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^([1-9][0-9]{0,2})\.[0-9]{1,3}[a-z]?$").unwrap());
     let patch = strval(&rank["version"]);
@@ -148,6 +152,11 @@ fn assemble(set: u64, path: &str, cat: &Catalog, rank: &V, data: &V, old: &V) ->
                 entry["title"] == row["title"] && as_id(&entry["heroId"]) == as_id(&row["heroId"]),
                 "榜单主力已变化"
             );
+            // Keep the independently verified list and its statistics even
+            // while the rank and guide endpoints disagree on the final roster.
+            if !guides::same_roster(&entry["heros"], &comp, cat) {
+                comp["strategyRosterConflict"] = json!(true);
+            }
             let spec = diagrams::snapshot(set, patch, &id);
             let attached = diagrams::apply(&mut comp, spec, cat);
             ensure!(
@@ -172,6 +181,7 @@ fn assemble(set: u64, path: &str, cat: &Catalog, rank: &V, data: &V, old: &V) ->
     ensure!(ids.is_subset(&seen), "榜单缺少已发布阵容");
     let units: Vec<_> = cat.units.values().collect();
     let db = json!({"provider":PROVIDER,"catalogAsset":path,"set":set,"version":patch,"battles":total,
+        "strategyRevision":guides::revision(rank),
         "asOf":at,"days":DAYS,"tier":TIER,"updated":Local::now().to_rfc3339(),"comps":comps,"heroes":units,
         "items":cat.items,"traits":cat.traits,"hex":cat.hex,"augments":cat.augments,"heroStats":{}});
     ensure!(valid(&db), "资料不完整，已保留本机缓存");
@@ -192,6 +202,11 @@ fn gate_path(dir: &Path) -> PathBuf {
 }
 
 fn backoff(dir: &Path, until: i64) -> Result<()> {
+    // Guide details share the same host and cooldown. Concurrent 429s must
+    // not race on the atomic writer's temporary file or shorten the wait.
+    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _write = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let until = until.max(retry_at(dir).unwrap_or_default());
     let left = until.saturating_sub(Utc::now().timestamp());
     if left > 0 && left <= 86400 {
         let _ = atomic(&gate_path(dir), until.to_string().as_bytes());
@@ -273,7 +288,12 @@ fn api(dir: &Path, client: &Client, method: &str, payload: V, deadline: Instant)
         .header("Referer", format!("{SITE}/"))
         .header("Accept", "application/json")
         .json(&payload);
-    let bytes = request(dir, q, 6_000_000, deadline)?;
+    let limit = if method == "strategy" {
+        512_000
+    } else {
+        6_000_000
+    };
+    let bytes = request(dir, q, limit, deadline)?;
     let mut raw: V = serde_json::from_slice(&bytes).context("DataTFT 没有返回有效数据")?;
     if raw["success"] != true || raw["code"] != 1 {
         let text = String::from_utf8_lossy(&bytes);
@@ -341,6 +361,69 @@ fn catalog(
     Ok(c)
 }
 
+// Optional guide requests are deliberately separate from the rank snapshot.
+// Limit the number in flight, honour the shared deadline and stop on a rate
+// limit. A failed detail must not throw away a valid ranking or cached guide.
+fn fill_guides(
+    db: &mut V,
+    cat: &Catalog,
+    deadline: Instant,
+    status: &impl Fn(String),
+    fetch: impl Fn(u64) -> Result<V> + Sync,
+) {
+    let set = db["set"].as_u64().unwrap_or_default();
+    let patch = strval(&db["version"]).to_owned();
+    let source = db["strategyRevision"].as_i64().unwrap_or_default();
+    let now = Utc::now().timestamp();
+    let mut missing: Vec<_> = list(&db["comps"])
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let priority = guides::priority(c, source, now)?;
+            let id = c["compId"]
+                .as_str()
+                .filter(|s| strategy_id(s))?
+                .parse::<u64>()
+                .ok()?;
+            Some((priority, i, id))
+        })
+        .collect();
+    missing.sort_unstable();
+    missing.truncate(48);
+    let mut done = 0;
+    let fetch = &fetch;
+    for batch in missing.chunks(3) {
+        if Instant::now() >= deadline {
+            break;
+        }
+        status(format!("正在补充阵容攻略 · {done}/{}", missing.len()));
+        let replies = std::thread::scope(|scope| {
+            let tasks: Vec<_> = batch
+                .iter()
+                .map(|&(_, _, id)| {
+                    std::thread::Builder::new().spawn_scoped(scope, move || fetch(id))
+                })
+                .collect();
+            tasks
+                .into_iter()
+                .map(|h| h.ok()?.join().ok()?.ok())
+                .collect::<Vec<_>>()
+        });
+        let unavailable = replies.iter().all(Option::is_none);
+        for (&(_, i, _), raw) in batch.iter().zip(replies) {
+            let c = &mut db["comps"][i];
+            let success = raw
+                .as_ref()
+                .is_some_and(|r| guides::from_detail(set, &patch, c, r, cat));
+            guides::record(c, set, &patch, source, now, success);
+            done += 1;
+        }
+        if unavailable {
+            break;
+        }
+    }
+}
+
 pub fn sync(dir: &Path, old: &V, status: impl Fn(String) + Sync) -> Result<V> {
     let deadline = Instant::now() + SYNC_TIMEOUT;
     status("正在核对赛季 · jcc.datatft.com".into());
@@ -362,10 +445,19 @@ pub fn sync(dir: &Path, old: &V, status: impl Fn(String) + Sync) -> Result<V> {
     let version = patch_for(set, &rank)?;
     status("正在获取对局统计 · api.datatft.com".into());
     let data = api(dir, &client, "list", list_request(set, version), deadline)?;
+    let mut db = assemble(set, &path, &cat, &rank, &data, old)?;
+    guides::prepare(dir, &mut db, old);
+    let until = deadline.min(Instant::now() + GUIDE_TIMEOUT);
+    fill_guides(&mut db, &cat, until, &status, |id| {
+        // An unreachable optional endpoint need not use the whole time
+        // reserved for all details. Keep the list available on first use.
+        let end = until.min(Instant::now() + GUIDE_REQUEST_TIMEOUT);
+        api(dir, &client, "strategy", json!({"id":id}), end)
+    });
     status("正在核对并保存阵容…".into());
-    let db = assemble(set, &path, &cat, &rank, &data, old)?;
     atomic(&dir.join("library.json"), &serde_json::to_vec(&db)?)
         .context("无法保存阵容，请检查磁盘空间和目录写入权限")?;
+    guides::save(dir, &db);
     Ok(db)
 }
 
@@ -396,6 +488,17 @@ pub fn detail(dir: &Path, db: &V, id: &str) -> Result<V> {
     let diagram = diagrams::parse(&raw, c, &cat, set)?;
     let mut item = c.clone();
     ensure!(diagrams::apply(&mut item, &diagram, &cat), "不能核对站位");
+    let patch = strval(&db["version"]);
+    if guides::from_detail(set, patch, &mut item, &raw, &cat) {
+        guides::record(
+            &mut item,
+            set,
+            patch,
+            db["strategyRevision"].as_i64().unwrap_or_default(),
+            Utc::now().timestamp(),
+            true,
+        );
+    }
     item["diagram"] = diagram;
     Ok(item)
 }
@@ -403,6 +506,85 @@ pub fn detail(dir: &Path, db: &V, id: &str) -> Result<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "online DataTFT sync to an isolated directory without artwork downloads"]
+    fn online_guides() -> Result<()> {
+        let dir = PathBuf::from(
+            std::env::var_os("BUDDY_DATATFT_SYNC").context("dedicated sync directory")?,
+        );
+        let old = super::super::load(&dir).unwrap_or(V::Null);
+        let db = sync(&dir, &old, |s| println!("{s}"))?;
+        println!("unchanged content: {}", super::super::same_library(&old, &db));
+        let guides: Vec<_> = list(&db["comps"])
+            .iter()
+            .filter(|c| c["kind"] == "guide")
+            .collect();
+        let counts = ["core", "open", "early", "mid", "late"].map(|name| {
+            guides
+                .iter()
+                .filter(|c| !strval(&c["strategyGuide"][name]).is_empty())
+                .count()
+        });
+        println!(
+            "S{} · {} · {} guides · {:?} · {} sample groups",
+            db["set"],
+            db["version"],
+            guides.len(),
+            counts,
+            list(&db["comps"]).len() - guides.len()
+        );
+        assert!(guides.iter().any(|c| c["strategyGuide"].is_object()));
+        for c in guides {
+            let lens = ["core", "open", "early", "mid", "late"]
+                .map(|name| strval(&c["strategyGuide"][name]).chars().count());
+            println!("{} {} {:?}", strval(&c["compId"]), strval(&c["name"]), lens);
+        }
+        assert_eq!(super::super::load(&dir).as_ref(), Some(&db));
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_guide_rate_limits_keep_the_longer_cooldown() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let now = Utc::now().timestamp();
+        std::thread::scope(|scope| {
+            for wait in [3600, 60, 90] {
+                scope.spawn(move || assert!(backoff(dir, now + wait).is_err()));
+            }
+        });
+        assert_eq!(retry_at(dir), Some(now + 3600));
+    }
+
+    #[test]
+    fn optional_guide_budget_respects_cache_and_keeps_samples_on_failure() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut db = json!({"set":5,"version":"5.3a","comps":[
+            {"kind":"roster","compId":"7","sampleCount":40},
+            {"kind":"guide","compId":"1","strategyGuide":{"core":"前排质量不够，优先补强"}},
+            {"kind":"guide","compId":"2"},{"kind":"guide","compId":"3"},{"kind":"guide","compId":"4"},{"kind":"guide","compId":"5"}
+        ]});
+        let old = db.clone();
+        let cat = Catalog::default();
+        let count = AtomicUsize::new(0);
+        let failed = |id| {
+            assert!((2..=4).contains(&id));
+            count.fetch_add(1, Ordering::SeqCst);
+            bail!("no network")
+        };
+        fill_guides(&mut db, &cat, Instant::now(), &|_| unreachable!(), failed);
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        fill_guides(
+            &mut db,
+            &cat,
+            Instant::now() + Duration::from_secs(2),
+            &|_| {},
+            failed,
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+        assert_eq!(db, old);
+    }
 
     #[test]
     fn slow_body_and_expired_budget_do_not_lock_out_a_retry() -> Result<()> {
@@ -572,6 +754,164 @@ mod tests {
         let data = raw("public-team-list.json")?;
         let rank = raw("public-team-rank.json")?;
         let db = assemble(season, &path, &cat, &rank, &data, &V::Null)?;
+        let mut complete = db.clone();
+        let local = tempfile::tempdir()?;
+        assert!(guides::needs_upgrade(&db));
+        guides::prepare(local.path(), &mut complete, &V::Null);
+        fill_guides(
+            &mut complete,
+            &cat,
+            Instant::now() + Duration::from_secs(8),
+            &|_| {},
+            |id| raw(&format!("strategies/{id}.json")),
+        );
+        for comp in list(&complete["comps"]) {
+            if comp["kind"] == "guide" {
+                for k in ["core", "open", "early", "mid", "late"] {
+                    assert!(
+                        !strval(&comp["strategyGuide"][k]).is_empty(),
+                        "{} {k}",
+                        comp["compId"]
+                    );
+                }
+                assert_eq!(comp["steps"], json!([]));
+            } else {
+                assert!(comp.get("strategyGuide").is_none());
+            }
+        }
+        guides::save(local.path(), &complete);
+        let mut offline = db.clone();
+        guides::restore(local.path(), &mut offline);
+        assert_eq!(offline["comps"], complete["comps"]);
+        assert!(!guides::needs_upgrade(&offline));
+        guides::prepare(local.path(), &mut offline, &complete);
+        fill_guides(
+            &mut offline,
+            &cat,
+            Instant::now() + Duration::from_secs(8),
+            &|_| panic!("cache hit"),
+            |_| unreachable!(),
+        );
+        assert_eq!(offline, complete);
+        // A provider can edit the prose without touching the season, patch,
+        // team code or sample. This requires a new detail, not a new roster.
+        let mut newer = rank.clone();
+        newer["updateTime"] = json!("2027-01-02T03:04:05");
+        let mut refreshed = assemble(season, &path, &cat, &newer, &data, &complete)?;
+        guides::prepare(local.path(), &mut refreshed, &complete);
+        let team = |db: &V, id: &str| {
+            list(&db["comps"])
+                .iter()
+                .find(|c| c["compId"] == id)
+                .unwrap()
+                .clone()
+        };
+        let failed = "16402";
+        let old_failed = team(&complete, failed);
+        assert_eq!(old_failed["kind"], "guide");
+        fill_guides(
+            &mut refreshed,
+            &cat,
+            Instant::now() + Duration::from_secs(8),
+            &|_| {},
+            |id| {
+                if id.to_string() == failed {
+                    bail!("detail request timed out");
+                }
+                let mut detail = raw(&format!("strategies/{id}.json"))?;
+                if id == 16432 {
+                    detail["updateTime"] = newer["updateTime"].clone();
+                    detail["midDesc"] = json!("主力没有两星时再考虑补质量");
+                }
+                Ok(detail)
+            },
+        );
+        let revised = team(&refreshed, "16432");
+        assert_eq!(
+            revised["strategyGuide"]["mid"],
+            "主力没有两星时再考虑补质量"
+        );
+        assert_eq!(
+            revised["strategySync"]["source"],
+            refreshed["strategyRevision"]
+        );
+        let mut copy = revised.clone();
+        assert!(!guides::from_detail(
+            season,
+            "19.2d",
+            &mut copy,
+            &raw("strategies/16432.json")?,
+            &cat
+        ));
+        assert_eq!(copy, revised);
+        let kept = team(&refreshed, failed);
+        assert_eq!(kept["strategyGuide"], old_failed["strategyGuide"]);
+        assert_eq!(kept["strategySync"]["source"], complete["strategyRevision"]);
+        assert!(kept["strategySync"]["failed"].is_i64());
+        let mut next = assemble(season, &path, &cat, &newer, &data, &refreshed)?;
+        guides::prepare(local.path(), &mut next, &refreshed);
+        fill_guides(
+            &mut next,
+            &cat,
+            Instant::now() + Duration::from_secs(8),
+            &|_| panic!("duplicate refresh before retry deadline"),
+            |_| unreachable!(),
+        );
+        assert_eq!(next["comps"], refreshed["comps"]);
+        let mut changed = rank.clone();
+        let mismatched = changed["list"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| as_id(&row["id"]) == "16432")
+            .unwrap();
+        mismatched["heros"].as_array_mut().unwrap().pop();
+        let mut fresh = assemble(season, &path, &cat, &changed, &data, &complete)?;
+        guides::prepare(local.path(), &mut fresh, &complete);
+        fill_guides(
+            &mut fresh,
+            &cat,
+            Instant::now() + Duration::from_secs(8),
+            &|_| panic!("conflicting rank must not fetch details"),
+            |_| unreachable!(),
+        );
+        let rejected = list(&fresh["comps"])
+            .iter()
+            .find(|c| c["compId"] == "16432")
+            .unwrap();
+        assert!(rejected.get("strategyGuide").is_none());
+        assert_eq!(rejected["strategyRosterConflict"], true);
+        assert_eq!(list(&fresh["comps"]).len(), list(&complete["comps"]).len());
+        let original = list(&db["comps"])
+            .iter()
+            .find(|c| c["compId"] == "16432")
+            .unwrap();
+        let entry = raw("strategies/16432.json")?;
+        for (k, bad) in [
+            ("season", json!(18)),
+            ("set", json!(18)),
+            ("version", json!("19.2e")),
+            ("patch", json!("19.2e")),
+            ("strategyId", json!(16431)),
+            ("heros", json!([])),
+            ("heroes", json!([{"id":"0001"}])),
+            ("id", json!(16431)),
+            ("heroId", json!("0")),
+            ("jccCode", json!("wrong")),
+            (
+                "teamUrl",
+                json!("https://jcc.datatft.com/team-builder/AAU%7Cs19"),
+            ),
+        ] {
+            let mut attack = entry.clone();
+            attack[k] = bad;
+            let mut c = original.clone();
+            assert!(
+                !guides::from_detail(season, "19.2d", &mut c, &attack, &cat),
+                "{k}"
+            );
+            assert_eq!(c, *original);
+        }
         let mut partial = data.clone();
         partial.as_object_mut().unwrap().remove("rosterSnapshot");
         partial["list"]

@@ -10,6 +10,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+mod datatft;
 mod markers;
 mod plans;
 mod recovery;
@@ -1573,10 +1574,14 @@ impl Snapshot {
                 .collect::<Vec<_>>();
             json!({"等级":b.level,"样本数":build["sampleCount"],"过渡名单":names,"未见持有":need})
         });
-        json!({"本阵容运营":self.adaptation(),"教练策略":rules,"运营参考":knowledge::guides::select(&self.db,c,&b.strategies),"本轮搜牌":burst,"当前人口样本":stage,"已观测回合":history,"本轮变动":changes,"当前":now,"本轮存钱目标":saving,"下轮复核":{
+        let mut plan = json!({"本阵容运营":self.adaptation(),"教练策略":rules,"运营参考":knowledge::guides::select(&self.db,c,&b.strategies),"本轮搜牌":burst,"当前人口样本":stage,"已观测回合":history,"本轮变动":changes,"当前":now,"本轮存钱目标":saving,"下轮复核":{
             "主力":self.name(id),"任务未确认":gate,"估算升级费用":self.level_cost(),"保留主力费用后可刷新":if gate || quest || priority{Some(0)}else{rolls},
             "同行压力":rivals},"再下一轮":if rivals>=2{"同行仍多则两星停搜，复核备选"}else{"主力两星后再考虑升人口"},
-            "未锁定时备选":pivot,"锁定后可建议转向":self.switch_option(),"限制":"预算只按当前金币推算，每轮重新核实，不能预支收入"})
+            "未锁定时备选":pivot,"锁定后可建议转向":self.switch_option(),"限制":"预算只按当前金币推算，每轮重新核实，不能预支收入"});
+        if let Some(guide) = self.current_guide() {
+            plan[datatft::SOURCE] = guide;
+        }
+        plan
     }
     fn economy(&self, buy: &str) -> Value {
         let Some(gold) = self.b.gold else {
@@ -1664,8 +1669,27 @@ impl Snapshot {
             list(&found)
                 .iter()
                 .filter(|row| {
-                    if row["source"] == knowledge::guides::SOURCE {
+                    // External prose can only enter via the current roster and phase.
+                    if row["source"] == knowledge::guides::SOURCE
+                        || row["source"] == datatft::SOURCE
+                    {
                         return false;
+                    }
+                    // The player's search index is deliberately fuzzy. In a live
+                    // tool, only a roster-specific entry with the selected ID
+                    // may explain the current plan. General facts and coach
+                    // strategies have their own non-roster keys.
+                    if !implicit
+                        && matches!(
+                            text(&row["source"]),
+                            "DataTFT"
+                                | knowledge::routes::SOURCE
+                                | "本地推算"
+                                | "过渡样本"
+                                | "社区攻略"
+                        )
+                    {
+                        return self.imported.is_none() && !id.is_empty() && row["id"] == id;
                     }
                     !implicit
                         || hero.is_none_or(|name| row["source"] == "弈子" && row["title"] == name)

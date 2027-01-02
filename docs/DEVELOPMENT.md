@@ -64,6 +64,19 @@ rustc --version
 
 [腾讯官方图鉴核对](OFFICIAL_CATALOG.md)和[强化识别训练](VISION.md)均为可选步骤。桌面测试按 [fixtures.ps1](../tools/fixtures.ps1) 的固定清单复制基础模型和内置模型，再按需准备 `.work/models/` 下的 `vision`、`identity`、`augments` 和 `.work/ml/qq19/official.json`。手动模型仅在对应内置模型不可用时参与回退，不完整的模型组不会沿用上次的文件。
 
+### DataTFT 攻略测试
+
+运行 `node tests/season-book.cjs` 检查正文排版、阶段高亮、赛季隔离和只读权限。`cargo test --release --locked --manifest-path src-tauri/Cargo.toml -- data:: knowledge:: coach::tests::datatft` 覆盖名单变化、缺段、来源、旧缓存和动作限制。
+
+有完整联网测试库时，下面的验证会逐套对照实战工具 `read_state` 和 `plan_rounds`，另查未选专属强化的情形。只读测试目录，无需模型接口。
+
+```powershell
+./tools/build-rust.ps1 -SyncData -CheckOnly
+$env:BUDDY_DATATFT_SYNC = (Resolve-Path .work/datatft-test).Path
+cargo test --release --locked --manifest-path src-tauri/Cargo.toml coach::tests::datatft::checked_library -- --ignored --nocapture
+Remove-Item Env:BUDDY_DATATFT_SYNC
+```
+
 ### 应用更新测试
 
 更新 AI 置顶头像或动作图集后，用 `npm install --prefix .work sharp@0.35.6` 准备绘图依赖，再运行 `node tools/coach-guide.cjs` 刷新 README 操作示意图。文字和排版仍可在 SVG 里直接编辑。`node tests/repository.cjs` 会核对头像、图集来源和动作引用。

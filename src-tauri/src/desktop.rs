@@ -130,24 +130,43 @@ fn sync(app: AppHandle) {
         let old = state.lib.read().unwrap().clone();
         match data::sync(&state.dir, &old, |s| post(&app, "progress", s)) {
             Ok(db) => {
-                let note = data::sync_summary(&old, &db);
+                let same = data::same_library(&old, &db);
+                let note = data::sync_summary(&db, same);
                 let db = Arc::new(db);
                 {
                     let mut lib = state.lib.write().unwrap();
-                    crate::coach::cancel_poster();
+                    if !same {
+                        crate::coach::cancel_poster();
+                    }
                     *lib = db.clone();
                 }
-                let _ = state.tx.send(Task::Library);
-                publish_library(&app, &state, &db);
-                #[cfg(not(feature = "smoke"))]
-                worker::startup_preview(&app, &state);
-                post(&app, "progress", "更新攻略与对局知识库…");
-                if crate::knowledge::sync(&state.dir, &db).is_ok() {
-                    if let Ok(info) = crate::knowledge::summary(&state.dir, &db) {
-                        post(&app, "knowledge", info);
-                    }
+                if same {
+                    post(
+                        &app,
+                        "libraryChecked",
+                        json!({
+                            "provider":db["provider"],"set":db["set"],"version":db["version"],
+                            "catalogAsset":db["catalogAsset"],"updated":db["updated"],"asOf":db["asOf"]
+                        }),
+                    );
                 } else {
-                    post(&app, "toast", "知识库更新失败，保留本地资料");
+                    let _ = state.tx.send(Task::Library);
+                    publish_library(&app, &state, &db);
+                    #[cfg(not(feature = "smoke"))]
+                    worker::startup_preview(&app, &state);
+                    post(&app, "progress", "更新攻略与对局知识库…");
+                    if crate::knowledge::sync(&state.dir, &db).is_ok() {
+                        if let Ok(info) = crate::knowledge::summary(&state.dir, &db) {
+                            post(&app, "knowledge", info);
+                        }
+                    } else {
+                        post(&app, "toast", "知识库更新失败，保留本地资料");
+                    }
+                }
+                // A throttled optional detail does not invalidate the list.
+                // Publish its cooldown after ready() clears prior errors.
+                if let Some(until) = data::retry_at(&state.dir) {
+                    post(&app, "syncIssue", json!({"retryAt":until,"silent":true}));
                 }
                 post(&app, "toast", note);
                 let _ = app.state::<ArtworkQueue>().0.try_send(());

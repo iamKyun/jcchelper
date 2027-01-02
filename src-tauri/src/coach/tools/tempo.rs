@@ -39,13 +39,14 @@ pub(super) struct Checkpoint {
     mode: String,
 }
 
-fn turn(round: &str) -> Option<u16> {
+pub(super) fn round_parts(round: &str) -> Option<(u16, u16)> {
     let (a, b) = round.split_once('-')?;
     let (stage, step) = (a.parse::<u16>().ok()?, b.parse::<u16>().ok()?);
     ((1..=10).contains(&stage) && (1..=7).contains(&step) && format!("{stage}-{step}") == round)
-        .then(|| 7 * stage + step)
+        .then_some((stage, step))
 }
 pub(super) fn elapsed(new: &str, old: &str) -> Option<u16> {
+    let turn = |s| round_parts(s).map(|(stage, step)| 7 * stage + step);
     turn(new)?.checked_sub(turn(old)?)
 }
 fn streak(n: Option<i16>) -> Option<i16> {

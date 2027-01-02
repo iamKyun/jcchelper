@@ -19,3 +19,33 @@ const key=(id,v='19.2d')=>book.key('阵容运营',id,'同名阵容','',v);
 assert.notEqual(key('1'),key('2'));
 assert.notEqual(key('1'),key('1','19.3'));
 assert.notEqual(book.key('运营参考','','甲','https://a','19.2d'),book.key('运营参考','','甲','https://b','19.2d'));
+
+{
+  const source='DataTFT 攻略',notes={core:'连胜过渡',open:'看前排质量',early:'先做前排装',mid:'留对子',late:'分边站位'};
+  const c={kind:'guide',compId:'71',strategyKey:'a'.repeat(64),strategyGuide:notes};
+  const db={provider:'datatft',set:19,version:'19.2d',comps:[c]};
+  assert.equal(book.guide(db,c),notes);
+  assert.equal(book.guide(db,{...c}),null);
+  for(const delta of [{archive:{}},{imported:true},{kind:'roster'},{strategyKey:'stale'}]){
+    const other={...c,...delta};
+    assert.equal(book.guide({...db,comps:[other]},other),null);
+  }
+  assert.equal(book.guide({...db,provider:'other'},c),null);
+  assert.equal(book.guide({...db,set:20},c),null);
+  assert.equal(book.canEdit(source),false);
+  assert.equal(book.key(source,'71','甲','','19.2d'),'');
+  assert.equal(book.caption({title:'甲 · '+source,source}),'甲');
+  assert.deepEqual(book.groups([],{[source]:32}).map(g=>[g.kind,g.items.length,g.count]),[[source,0,32]]);
+  const escaped=s=>s.replaceAll('<','&lt;');
+  const body='核心思路　连胜过渡\n开局条件　看前排质量\n前期　先做前排装\n中期　留对子\n后期　分边站位';
+  assert.deepEqual(book.paragraphs(body),notes);
+  const shown=book.guideHTML(notes,escaped,'mid');
+  assert.equal(shown,book.guideHTML(book.paragraphs(body),escaped,'mid'));
+  assert.equal(shown.match(/<dt>/g).length,5);
+  assert.equal(shown.match(/aria-current/g).length,1);
+  assert.match(shown,/data-guide-part="mid" aria-current="step"/);
+  assert.equal(book.guideHTML({late:' '},escaped),'');
+  assert.doesNotMatch(book.guideHTML({early:'<script>坏</script>'},escaped),/<script>|后期/);
+  assert.deepEqual(['1-2','2-7','3-1','4-1','10-7','','2-0','03-2','7-8','11-1'].map(book.guidePhase),
+    ['early','early','mid','late','late','','','','','']);
+}

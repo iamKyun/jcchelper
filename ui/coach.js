@@ -290,8 +290,9 @@ const Coach=(()=>{
   function sourceRow(k,grouped=false){
     const edit=SeasonBook.canEdit(k.source)?Notebook.control('copy',k.id||'','edit','编辑策略'):'';
     const link=k.url?sourceLink(k.url,k.source+(k.date?' · '+k.date:'')):'';
+    const guide=k.source===SeasonBook.guideSource?SeasonBook.guideHTML(SeasonBook.paragraphs(k.body),esc):'';
     return '<section class="sourceRow" data-kind="'+esc(k.source)+'"><div><strong>'+esc(SeasonBook.caption(k))+
-      '</strong>'+(grouped?'':'<small>'+esc(k.source)+'</small>')+edit+link+'</div><p>'+esc(k.body)+'</p></section>';
+      '</strong>'+(grouped?'':'<small>'+esc(k.source)+'</small>')+edit+link+'</div>'+(guide||'<p>'+esc(k.body)+'</p>')+'</section>';
   }
   const advice=(title,content,page)=>'<div class="adviceRow"><b>'+title+'</b><span>'+esc(content)+'</span>'+act(page,'查看'+pageNames[page],'','text','arrow')+'</div>';
   const itemAction=(action,id,item,name,cls)=>'<button class="'+cls+'" data-coach="'+action+'" data-id="'+esc(id)+'" aria-label="'+esc(name)+'">'+image('i',item)+'</button>';
@@ -495,7 +496,7 @@ const Coach=(()=>{
     const records=hasEvidence(b)?[
       ...(guide?[guide]:[]),
       ...play.strategies.map(key=>book.entries.find(k=>k.source==='教练策略'&&k.id===key)).filter(Boolean),
-      ...book.entries.filter(k=>k.id===r.c.compId&&!['教练策略','运营参考'].includes(k.source))
+      ...book.entries.filter(k=>k.id===r.c.compId&&!['教练策略','运营参考',SeasonBook.guideSource].includes(k.source))
     ]:[];
     // No capture pixels, opponent names, preview vectors, API settings or window metadata.
     const context={

@@ -15,6 +15,7 @@ fn legacy_quota_does_not_disable_or_reconfigure_the_coach() -> Result<()> {
     Ok(())
 }
 
+mod datatft;
 mod markers;
 mod plans;
 mod tempo;

@@ -18,7 +18,8 @@ fn open(dir: &Path) -> Result<Connection> {
 pub(crate) mod guides;
 pub(crate) mod routes;
 pub(crate) mod strategy;
-const REVISION: i64 = 10;
+const REVISION: i64 = 11;
+pub(crate) const GUIDE_SOURCE: &str = "DataTFT 攻略";
 const SEASON: &str = "https://weibo.com/ttarticle/p/show?id=2309405371782596264153";
 const STARTERS: &str = "https://post.smzdm.com/p/az8zx6p5/";
 const VAYNE: &str = "https://shouyou.3dmgame.com/gl/645250.html";
@@ -75,6 +76,55 @@ fn transition(lib: &V, c: &V) -> Option<String> {
         note.push_str(&format!("来牌顺再追三星{}。", chase.join("、")));
     }
     Some(note)
+}
+
+// Public commentary has its own read-only group. The coach selects its
+// stage from the checked library, never from arbitrary index matches.
+fn guide_entry(lib: &V, c: &V) -> Option<(String, String)> {
+    let guide = crate::data::strategy_guide(lib, c)?;
+    let body = [
+        ("core", "核心思路"),
+        ("open", "开局条件"),
+        ("early", "前期"),
+        ("mid", "中期"),
+        ("late", "后期"),
+    ]
+    .into_iter()
+    .filter_map(|(key, label)| {
+        let text = s(&guide[key]);
+        (!text.is_empty()).then(|| format!("{label}　{text}"))
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
+    (!body.is_empty()).then(|| (format!("{} · {GUIDE_SOURCE}", s(&c["name"])), body))
+}
+
+// library.json and the SQLite transaction are independent. A crash or an
+// offline cache recovery can change the text without changing the patch.
+// Compare the small public group exactly. No timestamps, private notes or
+// network requests participate in this check.
+fn guides_match(db: &Connection, lib: &V) -> Result<bool> {
+    let mut q = db.prepare(
+        "SELECT comp,heading,body,url FROM facts WHERE version=?1 AND kind=?2 ORDER BY rowid",
+    )?;
+    let mut existing = q.query(params![s(&lib["version"]), GUIDE_SOURCE])?;
+    for c in list(&lib["comps"]) {
+        let Some((title, body)) = guide_entry(lib, c) else {
+            continue;
+        };
+        let Some(row) = existing.next()? else {
+            return Ok(false);
+        };
+        let id = s(&c["compId"]);
+        if row.get_ref(0)?.as_str()? != id
+            || row.get_ref(1)?.as_str()? != title
+            || row.get_ref(2)?.as_str()? != body
+            || row.get_ref(3)?.as_str()? != crate::data::comp_url(id)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(existing.next()?.is_none())
 }
 
 pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
@@ -154,6 +204,9 @@ pub fn sync(dir: &Path, lib: &V) -> Result<usize> {
             &url,
             date,
         )?;
+        if let Some((title, body)) = guide_entry(lib, c) {
+            insert(id, GUIDE_SOURCE, &title, &body, &url, date)?;
+        }
         if let Some(note) = routes::plan(lib, c) {
             insert(
                 id,
@@ -329,7 +382,7 @@ pub fn summary(dir: &Path, lib: &V) -> Result<V> {
         |r| r.get::<_, usize>(0),
     )?;
     let revision: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let count = if count == 0 || revision != REVISION {
+    let count = if count == 0 || revision != REVISION || !guides_match(&db, lib)? {
         sync(dir, lib)?
     } else {
         count
@@ -357,7 +410,7 @@ pub fn summary(dir: &Path, lib: &V) -> Result<V> {
 pub fn browse(dir: &Path, version: &str, kind: &str, offset: usize) -> Result<V> {
     if !matches!(
         kind,
-        "过渡样本" | "弈子" | "强化" | "装备" | "羁绊机制" | "赛季机制" | "条件补充"
+        GUIDE_SOURCE | "过渡样本" | "弈子" | "强化" | "装备" | "羁绊机制" | "赛季机制" | "条件补充"
     ) {
         return Ok(json!([]));
     }
@@ -436,6 +489,54 @@ fn generate() -> Result<()> {
         counts.values().filter_map(V::as_u64).sum::<u64>() == n as u64,
         "分类计数与资料数不一致"
     );
+    Ok(())
+}
+
+#[test]
+fn verified_guides_are_searchable_without_leaking_into_live_routes() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let mut lib = json!({
+        "provider":"datatft","set":19,"version":"19.2d","updated":"2027-01-02",
+        "heroes":[{"id":"101","name":"凯尔","price":4},{"id":"102","name":"斯维因","price":2}],
+        "comps":[{"compId":"71","name":"同名阵容","kind":"guide","conditions":[],
+            "heroes":[{"heroId":"101","heroName":"凯尔","isCarry":true},{"heroId":"102","heroName":"斯维因"}],
+            "strategyGuide":{"core":"围绕前排","open":"留意散件","early":"先做前排装","mid":"攒钱观察同行","late":"分边站位"}}]
+    });
+    crate::data::test_stamp_guide(&mut lib, 0);
+    let mut other = lib["comps"][0].clone();
+    other["compId"] = json!("72");
+    lib["comps"].as_array_mut().unwrap().push(other);
+    let info = summary(dir, &lib)?;
+    assert_eq!(info["counts"][GUIDE_SOURCE], 1);
+    assert!(!info["entries"].to_string().contains("分边站位"));
+    let rows = browse(dir, "19.2d", GUIDE_SOURCE, 0)?;
+    assert_eq!(list(&rows).len(), 1);
+    assert_eq!(rows[0]["id"], "71");
+    assert_eq!(rows[0]["url"], crate::data::comp_url("71"));
+    assert_eq!(rows[0]["body"], "核心思路　围绕前排\n开局条件　留意散件\n前期　先做前排装\n中期　攒钱观察同行\n后期　分边站位");
+    assert!(list(&browse(dir, "19.2d", GUIDE_SOURCE, 1)?).is_empty());
+    assert!(list(&browse(dir, "19.3", GUIDE_SOURCE, 0)?).is_empty());
+    assert!(list(&search(dir, "19.2d", "攒钱观察同行")?)
+        .iter()
+        .any(|row| row["source"] == GUIDE_SOURCE && row["id"] == "71"));
+    assert!(!for_comp(dir, "19.2d", "71")?
+        .to_string()
+        .contains("分边站位"));
+    // Same patch and same team, but the source changed after the last
+    // successful SQLite write. Reopening must repair both browse and search.
+    lib["comps"][0]["strategyGuide"]["mid"] = json!("稳住血量后保留经济");
+    summary(dir, &lib)?;
+    assert!(s(&browse(dir, "19.2d", GUIDE_SOURCE, 0)?[0]["body"]).contains("稳住血量后保留经济"));
+    assert!(list(&search(dir, "19.2d", "稳住血量后保留经济")?)
+        .iter()
+        .any(|r| r["source"] == GUIDE_SOURCE));
+    lib["comps"][0]["name"] = json!("另一种阵容");
+    summary(dir, &lib)?;
+    assert!(list(&browse(dir, "19.2d", GUIDE_SOURCE, 0)?).is_empty());
+    assert!(!search(dir, "19.2d", "攒钱观察同行")?
+        .to_string()
+        .contains(GUIDE_SOURCE));
     Ok(())
 }
 

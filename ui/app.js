@@ -249,7 +249,9 @@ function card(r,index,b){
     (game&&c.archive&&!r.hasBoard?c.heroes.length+' 人':why(r,b));
   const match=game?(Mains.pinned(c)&&!b.lock?'':Mains.fixButton(c))+
     (Coach.inGame()&&!r.required.length?action('playComp',b.lock===c.compId?'check':'swords','本局使用 · '+c.name,c.compId,'outline',null,b.lock===c.compId?'本局已选':'本局使用'):''):'';
-  const detail=action('detail','book',game?'在阵容库查看详情':'运营与站位',c.compId,'text',null,'详情');
+  const hasGuide=!game&&SeasonBook.guide(db,c);
+  const detail=action('detail','book',game?'在阵容库查看详情':hasGuide?'查看 DataTFT 运营攻略与站位':'运营与站位',
+    c.compId,'text',null,hasGuide?'攻略':'详情');
   const id=esc(c.compId);
   return '<article class="card'+(lead?' lead':'')+(local?' rosterRow'+(local.pinned?' pinned':''):'')+'" data-do="detail" data-id="'+id+'" data-comp="'+id+'" tabindex="0" aria-label="'+esc(c.name)+' 详情">'+
     '<div class="row">'+headline(c,lead&&r.hasBoard)+top+'</div>'+
@@ -728,6 +730,7 @@ function receive(msg){
       $('#matchLogHint').textContent=data;break;
     case 'visionStatus':Settings.vision(data);break;
     case 'progress':LibrarySync.progress(data);break;
+    case 'libraryChecked':LibrarySync.checked(data);break;
     case 'syncIssue':LibrarySync.failed(data);break;
     case 'error':
       stopSettlement();

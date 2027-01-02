@@ -27,6 +27,23 @@
 .guideColumns {display:grid;gap:13px;margin-top:13px;align-items:start}
 .guideColumns .subTitle {margin:21px 0 12px;font-size:15px;gap:9px}
 .guideColumns .subTitle:first-child {margin-top:0}
+/* Identical, selectable commentary in the library and the season index. */
+.guideNotes {margin:0;line-height:1.75;font-size:13px;color:var(--text);user-select:text;overflow-wrap:anywhere}
+.sourceRow .guideNotes {margin-top:9px}
+.guideNotes dt {color:var(--light);font-weight:600}
+.guideNotes dd {margin:0;min-width:0}
+.guideNotes .guidePoint+.guidePoint {margin-top:8px}
+.guidePoint dt,.guidePoint dd {display:inline}
+.guidePoint dt {margin-right:.7em}
+.guidePoint+.guidePhase {margin-top:14px;border-top:1px solid var(--line);padding-top:13px}
+.guidePhase {display:grid;grid-template-columns:3.3em 1fr;align-items:start;gap:11px}
+.guidePhase+.guidePhase {padding-top:12px}
+.guidePhase dt {font-size:12px;line-height:23px;border-radius:7px;background:var(--tint);color:var(--gold);text-align:center;position:relative}
+.guidePhase[aria-current=step] dt {background:var(--primary);color:var(--on-primary)}
+.guidePhase:has(+.guidePhase) {position:relative}
+.guidePhase:has(+.guidePhase)::after {content:"";position:absolute;left:1.65em;bottom:-8px;top:27px;border-left:1px solid var(--accent-line);pointer-events:none}
+.guidePoint+.guidePhase:has(+.guidePhase)::after {top:40px}
+.guidePhase+.guidePhase:has(+.guidePhase)::after {top:39px}
 .guideColumns .strategy {padding:0;background:transparent;border:0;user-select:text}
 .guideColumns .strategy>div {line-height:1.7;align-items:baseline;gap:10px}
 .guideColumns .strategy>div+div {margin-top:9px}
