@@ -170,6 +170,11 @@ impl Settlement {
             .id
             .get_or_insert_with(|| NEXT.fetch_add(1, Ordering::Relaxed))
     }
+
+    // A conflicting scoreboard also has no place. It cannot be filled later.
+    pub fn pending_id(&self) -> Option<u64> {
+        self.id.filter(|_| self.observed == 0)
+    }
 }
 
 // An older layout labels the final placement in the middle of the screen

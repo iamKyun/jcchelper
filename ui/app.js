@@ -597,20 +597,20 @@ document.addEventListener('paste',event=>{
 });
 // A menu may appear between the last board and the result screen. Keep the
 // live session through that gap, but never through a pause or another source.
-let settlementBoard=0;
+let settlementBoard=null,lastSettlementId=0;
 function stopSettlement(){
-  settlementBoard=0;
+  // Keep the previous round only as a floor for a still-open journal.
+  // Switching back on an earlier round is not proof of the same match.
+  if(settlementBoard)settlementBoard.at=null;
   Journal.stopSettlement();
 }
 function frame(data){
   const f=data.frame;
-  const reliable=live&&data.source==='live'&&!data.held&&!importing&&!f.fromPaste&&!f.replay&&
-    !f.seasonMismatch&&!mismatch&&!f.scout&&!f.draft&&!f.lineupPage&&!data.scanRequest;
+  const reliable=live&&data.source==='live'&&!data.held&&!f.roundHeld&&!importing&&!f.fromPaste&&!f.replay&&
+    !f.seasonMismatch&&!mismatch&&!f.scout&&!f.draft&&!f.lineupPage&&!data.scanRequest&&
+    !(f.finished&&(f.match||f.combat||f.round||f.choices?.length));
   if(!reliable)stopSettlement();
-  else if(!f.finished){
-    Journal.stopSettlement();
-    if(f.match)settlementBoard=Date.now();
-  }
+  else if(!f.finished)Journal.stopSettlement();
   if(live&&data.source==='live'){
     // Keep a replay separate from both the previous and next live session.
     if(f.replay)data={...data,source:'replay'};
@@ -636,18 +636,28 @@ function frame(data){
   }
   if(live&&data.source==='live'){
     if(f.finished){
-      TargetScan.cancel();
-      if(!reliable)return;
-      if(Journal.active()||Coach.hasSession()||Lineup.custom){
-        // Match the native last-board expiry. An idle menu cannot keep an
-        // old record eligible for an unrelated result indefinitely.
-        const age=Date.now()-settlementBoard;
-        Journal.finish(f.place,settlementBoard&&age>=0&&age<=40000?f.settlementId:null);
-        settlementBoard=0;
-        clearBoard();source='live';signal='已结算 · 复盘已更新';render(true);
-      }else if(Journal.latePlace(f.place,f.settlementId)){
-        signal='已结算 · 复盘名次已更新';setStatus();
+      if(!reliable){TargetScan.cancel();return;}
+      // The native reader issues increasing IDs for this process only. An
+      // old result may arrive again after a new board has already started.
+      const id=Number.isSafeInteger(f.settlementId)&&f.settlementId>0?f.settlementId:null;
+      if(id&&id<lastSettlementId)return;
+      if(id===lastSettlementId){
+        if(Journal.latePlace(f.place,id)){
+          signal='已结算 · 复盘名次已更新';setStatus();
+        }
+        return;
       }
+      if(id)lastSettlementId=id;
+      TargetScan.cancel();
+      if(Journal.active()||Coach.hasSession()||Lineup.custom){
+        // A rank on the first frame needs the same recent own-board evidence
+        // as a delayed rank. A fresh own round can restore it after Alt+Tab.
+        const age=settlementBoard?.at!=null?Date.now()-settlementBoard.at:Infinity;
+        const linked=id&&age>=0&&age<=40000&&settlementBoard.set===db?.set&&settlementBoard.version===db?.version;
+        Journal.finish(linked?f.place:null,linked?id:null);
+        settlementBoard=null;
+        clearBoard();source='live';signal='已结算 · 复盘已更新';render(true);
+      }else stopSettlement();
       return;
     }
     if(f.scout){TargetScan.cancel();Coach.scouted(f,data.held);return;}
@@ -656,6 +666,12 @@ function frame(data){
       Object.assign(f,{...state.board,round:f.round||auto.round,shop:[],choices:[],events:[],combat:false,draft:true,missions:[]});
     }
     if(f.match&&Coach.newGame(f)){Journal.finish();clearBoard();}
+    if(reliable&&db&&f.match===true&&Number.isFinite(E.age(f.round,f.round))){
+      const prior=Journal.active()&&settlementBoard;
+      if(prior&&(prior.set!==db.set||prior.version!==db.version||!Number.isFinite(E.age(f.round,prior.round)))){
+        prior.at=null;
+      }else settlementBoard={at:Date.now(),round:f.round,set:db.set,version:db.version};
+    }
   }
   if(native&&live&&data.source==='live'&&f.match&&!f.lineupPage&&TargetScan.pending&&data.scanRequest===TargetScan.request&&data.serial){
     send('targets',{serial:data.serial,title:'本局阵容',heading:'识别本局阵容',step:'打开收藏阵容，查看后期详情',targets:[]});

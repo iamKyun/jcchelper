@@ -98,6 +98,97 @@ function create(history=[]){
   assert.equal(loaded.writes(),0);
   assert.equal(loaded.rows()[0].place,null);
 }
+// A direct result with a rank must be linked as strictly as a delayed one.
+for(const before of [
+  h=>{h.send({match:false});h.advance(40001);},
+  h=>{h.advance(39000);h.send({match:false});h.advance(2000);},
+  h=>{h.advance(41000);h.send({match:true,traits:{},round:'5-9'});},
+  h=>{h.advance(41000);h.send({match:true,traits:{},round:null});},
+  h=>h.advance(-10),
+  h=>{h.env.receive({type:'suspended'});h.advance(7000);},
+  h=>{h.env.receive({type:'suspended'});h.send({match:false});},
+  h=>{h.env.receive({type:'suspended'});h.advance(180000);h.board('3-3');h.board('3-4');},
+  h=>{h.env.receive({type:'suspended'});h.advance(3000);h.board('5-1');},
+  h=>h.env.receive({type:'error',data:'暂时没有画面'}),
+  h=>{for(const data of [false,true])h.env.receive({type:'live',data});},
+  h=>h.send({match:true,round:'5-3',traits:{}},{held:true}),
+  h=>h.send({match:true,round:'5-3',roundHeld:true,traits:{}}),
+  h=>h.send({match:true,round:'5-3',fromPaste:true,traits:{}}),
+  h=>h.send({match:true,round:'5-3',traits:{}},{scanRequest:7}),
+  h=>h.send({scout:true}),
+  h=>h.send({draft:true}),
+  h=>{h.env.db.set=20;h.j.library(h.env.db);},
+  h=>{h.env.db.version='19.3';h.j.library(h.env.db);}
+]){
+  const h=create();h.play();before(h);h.result(1,63);
+  assert.deepEqual(h.rows().map(g=>g.place),[null],String(before));
+  assert.match(h.pane.innerHTML,/名次未知/);
+  h.advance(500);h.result(1,63);h.result(1,64);
+  assert.equal(h.writes(),1);
+  assert.ok(h.j.setPlace(h.j.selected(),5),'manual result still available');
+  h.result(1,65);
+  assert.deepEqual(h.rows().map(g=>g.place),[5]);
+  assert.equal(h.rows()[0].placeSource,'manual');
+}
+for(const invalid of [null,0,-1,1.5,'17',Number.MAX_SAFE_INTEGER+1]){
+  const h=create();h.play();h.result(1,invalid);
+  assert.deepEqual(h.rows().map(g=>g.place),[null]);
+}
+for(const extra of [{match:true},{combat:true},{round:'6-3'},{choices:['77']}]){
+  const h=create();h.play();h.result(1,71,extra);
+  assert.equal(h.writes(),0,'board/round signals do not prove a final rank');
+  h.board('5-3');h.result(3,72);
+  assert.deepEqual(h.rows().map(g=>g.place),[3]);
+}
+{
+  const h=create();h.play();h.send({match:false});h.advance(40000);
+  h.result(1,12);
+  assert.deepEqual(h.rows().map(g=>g.place),[1]);
+}
+for(const late of [false,true]){
+  const h=create();h.play();h.env.receive({type:'suspended'});h.advance(3000);
+  // A fresh own combat observation is evidence even if it is not journalled.
+  h.send({match:true,round:'5-2',combat:true,traits:{}});
+  h.advance(1200);h.send({match:false});
+  if(late){h.result(null,78);h.advance(1900);}
+  h.result(1,78);
+  assert.deepEqual(h.rows().map(g=>g.place),[1]);
+  assert.equal(h.rows()[0].turns.length,2);
+}
+{
+  const h=create();h.play();h.env.receive({type:'suspended'});h.advance(2500);
+  h.board('3-2'); // One misread must not move the last reliable round back.
+  h.send({match:true,round:'5-3',combat:true,traits:{}});
+  h.advance(500);h.result(2,82);
+  assert.deepEqual(h.rows().map(g=>g.place),[2]);
+}
+{
+  const h=create();h.play();h.env.receive({type:'suspended'});h.advance(140000);
+  h.board('1-2');h.board('1-3');h.result(7,85);
+  assert.deepEqual(h.rows().map(g=>g.place),[7,null]);
+}
+{
+  const h=create();h.play();h.result(3,88);
+  h.advance(1000);h.board('1-2');h.board('1-3');
+  h.result(1,88);h.result(1,87);
+  assert.ok(h.j.active(),'late results from the previous game must not finish the new one');
+  assert.equal(h.writes(),1);
+  h.result(2,89);
+  assert.deepEqual(h.rows().map(g=>g.place),[2,3]);
+}
+{
+  const h=create();h.play();h.result(null,78);h.advance(150);
+  h.result(1,77); // An older delivery cannot invalidate the current pending one.
+  h.advance(300);h.result(4,78);
+  assert.deepEqual(h.rows().map(g=>g.place),[4]);
+}
+{
+  const h=create();h.play();h.result(null,80);h.advance(150);
+  h.env.Lineup.custom=match;
+  h.result(2,80);
+  assert.deepEqual(h.rows().map(g=>g.place),[2]);
+  assert.equal(h.env.Lineup.custom,match);
+}
 for(const before of [
   h=>{h.send({match:false});h.advance(41000);},
   h=>h.env.receive({type:'suspended'}),

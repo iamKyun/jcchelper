@@ -143,6 +143,16 @@ pub(crate) enum Read<T> {
     Resized,
     Frame(T),
 }
+
+// The WinRT binding represents a successful null interface as Error::empty().
+// A failed HRESULT must not look like a static frame pool to the live reader.
+fn available<T>(result: windows::core::Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(frame) => Ok(Some(frame)),
+        Err(e) if e.code() == windows::core::Error::empty().code() => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
 impl Drop for Capture {
     fn drop(&mut self) {
         let _ = self.session.Close();
@@ -326,7 +336,7 @@ impl Capture {
     ) -> Result<Read<T>> {
         let deadline = Instant::now() + Duration::from_millis(1450);
         let mut frame = loop {
-            if let Ok(frame) = self.pool.TryGetNextFrame() {
+            if let Some(frame) = available(self.pool.TryGetNextFrame())? {
                 break frame;
             }
             if shop.is_some() || Instant::now() >= deadline {
@@ -439,6 +449,17 @@ impl Capture {
         };
         process(pixels).map(Read::Frame)
     }
+}
+
+#[test]
+fn idle_is_a_null_frame_not_a_failed_capture() {
+    assert_eq!(available(Ok(7)).unwrap(), Some(7));
+    assert_eq!(
+        available::<u8>(Err(windows::core::Error::empty())).unwrap(),
+        None
+    );
+    let failed = windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL);
+    assert!(available::<u8>(Err(failed)).is_err());
 }
 
 #[test]

@@ -84,20 +84,28 @@ fn one_result_only_and_no_guesses_on_conflict() {
     let second = evidence(&["第2名"]);
     assert!(!first.result());
     let mut end = Settlement::default();
+    assert_eq!(end.pending_id(), None);
     let id = end.id();
     assert_ne!(id, 0);
     assert_eq!(end.resolve(header), None);
+    assert_eq!(end.pending_id(), Some(id));
     end.detail = first;
     assert_eq!(end.resolve(header), Some(1));
+    assert_eq!(end.pending_id(), None);
     assert_eq!(end.id(), id);
     end.detail = Evidence::default();
     assert_eq!(end.resolve(header), None);
+    assert_eq!(end.pending_id(), None);
     end.detail = second;
     assert_eq!(end.resolve(header), None);
     let mut next = Settlement::default();
     assert_ne!(next.id(), id);
     assert_eq!(next.resolve(header.merge(second)), Some(2));
     let ambiguous = evidence(&["对局结算", "第一名", "第2名"]);
+    let mut invalid = Settlement::default();
+    invalid.id();
+    assert_eq!(invalid.resolve(ambiguous), None);
+    assert_eq!(invalid.pending_id(), None);
     assert_eq!(ambiguous.merge(first).place(), None);
     assert_eq!(header.merge(first).merge(second).place(), None);
 }
@@ -318,16 +326,19 @@ fn settlement_sequence() -> anyhow::Result<()> {
     replace(&mut page, &label, 1090, 172);
     let start = reader.scan(px(&page), true)?;
     assert!(start.finished && start.place.is_none() && start.settlement_id.is_some());
+    assert_eq!(reader.pending_settlement(), start.settlement_id);
     replace(&mut page, &rank, 1140, 434);
     let drawn = reader.scan(px(&page), false)?;
     assert!(drawn.finished);
     assert_eq!(drawn.place, Some(3));
     assert_eq!(drawn.settlement_id, start.settlement_id);
+    assert_eq!(reader.pending_settlement(), None);
     let cached = reader.scan(px(&page), false)?;
     assert_eq!(cached.settlement_id, drawn.settlement_id);
     assert_eq!(cached.place, drawn.place);
     let clear = reader.scan(px(&empty), false)?;
     assert!(!clear.finished && clear.place.is_none() && clear.settlement_id.is_none());
+    assert_eq!(reader.pending_settlement(), None);
     let restarted = reader.scan(px(&page), false)?;
     assert_eq!(restarted.place, Some(3));
     assert_ne!(restarted.settlement_id, start.settlement_id);
@@ -335,6 +346,7 @@ fn settlement_sequence() -> anyhow::Result<()> {
     assert_ne!(forced.settlement_id, restarted.settlement_id);
     let preview = reader.scan_frame(px(&page), ScanMode::Screenshot, None, false)?;
     assert!(preview.settlement_id.is_none());
+    assert_eq!(reader.pending_settlement(), None);
     reader.cache.data.replay = true;
     for _ in 0..2 {
         let replay = reader.scan(px(&page), false)?;

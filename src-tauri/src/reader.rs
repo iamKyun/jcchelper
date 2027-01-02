@@ -1048,6 +1048,9 @@ impl Reader {
     pub fn scan(&mut self, src: Pixels, force: bool) -> Result<Frame> {
         self.scan_game(src, force, None, false)
     }
+    pub(crate) fn pending_settlement(&self) -> Option<u64> {
+        self.cache.settlement.as_ref()?.pending_id()
+    }
     fn read_result(
         &mut self,
         src: &Pixels,

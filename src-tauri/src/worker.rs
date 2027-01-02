@@ -27,6 +27,9 @@ use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTIT
 #[path = "clipboard_image.rs"]
 mod clipboard_image;
 
+#[path = "worker/settlement.rs"]
+mod settlement;
+
 pub enum Task {
     Read {
         epoch: u64,
@@ -180,6 +183,9 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
         let (epoch, force) = match task {
             Task::ScanTarget(request) => {
                 pace.level = None;
+                if request != 0 {
+                    pace.settlement = Default::default();
+                }
                 target = (request != 0 && state.live.load(Ordering::SeqCst))
                     .then(|| (request, Instant::now() + Duration::from_secs(30)));
                 if let Some(r) = &mut reader {
@@ -364,6 +370,9 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
         }
         current = epoch;
         let live = state.live.load(Ordering::SeqCst);
+        if force || !live {
+            pace.settlement = Default::default();
+        }
         let from = if live { "live" } else { "once" };
         let begin = Instant::now();
         let mut delay = interval;
@@ -481,6 +490,24 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
                 let (frame, frost, area) = match board {
                     Read::Frame(data) => data,
                     Read::Resized => anyhow::bail!("窗口分辨率已改变，正在重新适配"),
+                    Read::Idle
+                        if live
+                            && !force
+                            && !picking
+                            && pace.missing_result_frame(
+                                r.pending_settlement(),
+                                game,
+                                focus,
+                                c.foreground_at(pace.area),
+                                Instant::now(),
+                            ) =>
+                    {
+                        // The previous result already withdrew the HUD. A static
+                        // animation is no new observation; post nothing and keep
+                        // the same reader for a fresh frame, never a cached rank.
+                        delay = 240;
+                        return Ok(None);
+                    }
                     Read::Idle
                         if live
                             && !picking
@@ -635,6 +662,8 @@ fn run(app: &AppHandle, state: &Shared, rx: Receiver<Task>) {
             }
             if live && !picking {
                 pace.stabilize_level(&mut frame, begin);
+                pace.settlement
+                    .observe(&frame, r.pending_settlement(), begin);
             }
             pace.away = false;
             pace.returned = None;
@@ -874,6 +903,7 @@ struct Schedule {
     level: Option<LevelRead>,
     ready: bool,
     result_retry: Option<(u64, usize)>,
+    settlement: settlement::Window,
     probed: Option<Instant>,
     away: bool,
     focus_epoch: u64,
