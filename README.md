@@ -20,6 +20,7 @@
   <a href="#局内怎么用">局内怎么用</a> ·
   <a href="#设置-ai-教练">设置 AI 教练</a> ·
   <a href="CHANGELOG.md">更新记录</a> ·
+  <a href="TODO.md">版本计划</a> ·
   <a href="docs/DEVELOPMENT.md">开发指南</a> ·
   <a href="https://github.com/iamKyun/Golden-Spatula-Buddy/issues">问题反馈</a>
 </p>

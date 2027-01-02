@@ -235,13 +235,13 @@ cargo test --release --locked --manifest-path src-tauri/Cargo.toml reader::reado
 3. 解压 beta 便携包到空目录，确认首次联网能加载阵容与英雄、离线能使用缓存。再运行 `./tools/build-rust.ps1 -Test -Installer -Channel release`。脚本校验版本、原生图标、内嵌音效与语音、模型摘要和 ZIP 每项内容。替换录音后可用 `node tools/verify-sounds.cjs <主程序路径>` 单独核对。核对两份 `.sha256`、Git 状态与更新记录。正式包只用于发布，不在维护者日常使用的安装目录试装。
 4. 对已验证的 main 提交创建 `vX.Y.Z` 标签。创建 GitHub Release 草稿，标题只写「金铲铲搭子 X.Y.Z」，功能摘要写在正文。上传 `dist/` 中的 `GoldenSpatulaBuddy-vX.Y.Z-Windows-x64-Setup.exe`、`GoldenSpatulaBuddy-vX.Y.Z-Windows-x64.zip` 和两个同名的 `.sha256` 校验文件。四件齐全后再发布正式版。下载后用 `Get-FileHash -Algorithm SHA256` 复核。核对 `releases/latest` 和 README 下载链接。
 5. 下载和校验通过后，从本项目 GitHub Release 的公开 API 取得刚发布版本的 JSON，保存到本机 `.work/release.json`。在主分支执行 `node tools/release-index.cjs --write .work/release.json dist`，核对并提交 [备用版本清单](../updates/latest.json) 和 [备用下载页](../updates/README.md)。用 `node tools/release-index.cjs --check` 确认链接和摘要一致。这里只记录正式版、更新说明、四个附件的永久地址、长度和 SHA-256。不要改动已经发布的标签。推送后核对[公开清单](https://raw.githubusercontent.com/iamKyun/Golden-Spatula-Buddy/main/updates/latest.json)与正式版一致。
-6. 按实际发布标签复查 Issue 并处理已修复项。
+6. 按实际发布标签复查 Issue 并处理已修复项。核对[版本待办](../TODO.md)，只归档已随正式版交付的条目，保留未完成项与后续计划。
 
 模型随应用一起发布。如需更新权重，先完成[内置模型验证](VISION.md#更新内置模型)，保留历史附件、校验文件和标签。
 
 ### 发布与 Issue 核对
 
-修复已登记的问题时，在提交正文每行写一个 `Refs #编号`，标题照常描述功能变化。避免使用会在默认分支合入时自动关闭 Issue 的关键字。不同会话都从 Git 历史读取，不另存版本清单。
+修复已登记的问题时，在提交正文每行写一个 `Refs #编号`，标题照常描述功能变化。避免使用会在默认分支合入时自动关闭 Issue 的关键字。不同会话都从 Git 历史读取修复编号。版本待办只记录交付进度，不维护另一份待关闭的 Issue 清单。
 
 1. 用 GitHub 插件查看已发布的正式版，确定上次正式标签，排除草稿与预发布。使用有完整历史和标签的工作树。打包前执行 `node tools/release-issues.cjs <上次正式标签> <已验证提交的 SHA>`。检查范围不含起点，包含终点。工具会合并标题与正文里的多次引用，也识别旧写法「关联 #编号」和 `ref#编号`。
 2. 用 GitHub 插件逐条读取 Issue 和评论。核对提交差异、后续撤销、用户的复现步骤和对应测试，检查有无遗漏编号的修复。单纯提及、部分修复、已回退或还不能验证的条目保持开放。发布说明中链接确认修复的条目。
